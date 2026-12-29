@@ -64,9 +64,12 @@ class Margins:
 
     recall_se: float = 1.0
     speed: float = 0.10
+    # For HNSW predicted at a size that was not run. On data not used for development its p95 was
+    # up to 1.67 times the prediction, and 1.35 times it for the one pick that failed because of it.
+    predicted_graph_speed: float = 0.35
 
 
-NO_MARGINS = Margins(0.0, 0.0)
+NO_MARGINS = Margins(0.0, 0.0, 0.0)
 
 
 @dataclass
@@ -373,7 +376,7 @@ def _predict(option, samples: list[list[Point]], total, sample, settings, timing
             recall, doubt = forecast.recall[i], forecast.doubt[i]
         elif not scan:
             low, recall, high = extend_graph_recall(rows, recalls, total, trials)
-            doubt = (recall - low) / 2
+            doubt = recall - low
         else:
             recall = extend_recall(rows, recalls, total, trials)
             # How far the same extrapolation overshoots a size that was measured.
@@ -435,8 +438,12 @@ class Forecast:
 
     def judge(self, targets: Targets, cost: CostModel, margins: Margins) -> Recommendation:
         margins = replace(margins, speed=max(margins.speed, self.context["timing_noise"] - 1))
+        wide = replace(margins, speed=max(margins.speed, margins.predicted_graph_speed))
+        guessed = ("hnswlib", "faiss_hnsw") if self.context["extrapolated"] else ()
         estimates = [
-            make_estimate(option, point, memory, targets, cost, margins)
+            make_estimate(
+                option, point, memory, targets, cost, wide if option.family in guessed else margins
+            )
             for option, memory, point in self.points
         ]
         context = {**self.context, "targets": asdict(targets), "cost_model": asdict(cost)}

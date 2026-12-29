@@ -102,14 +102,30 @@ This is the hard part, because a small sample flatters almost everything.
 | Quantity | What a sample gets wrong | What the tool does |
 |---|---|---|
 | Scan speed | the data fits in cache | repeats the sample's rows up to full size and times that: a scan does the same work whatever the values |
-| Rerank recall | the candidates cover too much of a small sample | shrinks k and the candidate count with the sample |
+| Rerank recall | the candidates cover too much of a small sample | shrinks k and the candidate count with the sample, and brackets the answer |
 | IVF recall | fewer lists, so each probe covers more | uses the full-size list count, trains on one half, searches the other |
 | HNSW recall | falls fast at first, then levels off | uses half the latest rate, and keeps a range |
-| HNSW speed | the search visits most of a tiny graph | ignores the smallest sample when fitting growth |
+| HNSW speed | the graph fits in cache, and visits hide in a tiny graph | counts distances, and measures what one costs in memory of the full size |
 
 **Likely question:** *Why is shrinking k right?* In a random tenth of the data, a row that ranks 40th
 overall ranks about 4th. So "is the 10th neighbour among the best 160 candidates?" at full size
 becomes "is the 1st among the best 16?" in the sample.
+
+**How HNSW speed is predicted.** Time = distances computed x cost of one distance. On 300,000 GloVe
+rows the two behaved very differently from a 30,000-row sample: the count grew by about 10%, while
+each distance took about twice as long, because the graph no longer fitted in the CPU cache. A
+timing on the sample mixes the two and shows neither. So the tool counts distances
+(`count_distances`), and `random_read_ns` in [hnsw.cpp](../cpp/hnsw.cpp) measures random reads in
+memory of the sample's size and of the full size. The difference is added to the cost per distance.
+
+**Likely questions**
+
+- *Why does the probe use malloc and not a NumPy array?* NumPy asks Linux for huge pages for large
+  arrays and hnswlib does not. Huge pages make jumping around cheaper, so a probe in a NumPy array
+  understated the cost, and by a different amount each time.
+- *Why are selective filters handled query by query?* hnswlib keeps walking until it has found enough
+  allowed rows. In a sample, a filter that allows 0.1% of rows can force it to visit nearly
+  everything, and in the full data there is more to visit. Those few queries make up the p95.
 
 ## 6. Deciding: `judge`, `cheapest` and `decide` in [recommend.py](../src/need_vector_index/recommend.py)
 
@@ -120,7 +136,9 @@ bigger" into one number.
 **Three answers per option.** An option clearly passes, clearly fails, or is within the known error.
 If no scan clearly passes but one is within the error, the answer is **too close to call**. Without
 that, the tool once said "yes, you need an index" when a scan predicted at 1.21 ms really took 0.80 ms
-against a limit of 1 ms.
+against a limit of 1 ms. If every scan clearly fails but some index comes close, the answer is "yes",
+even when no single index can be named: an earlier version said "too close" there, which hid the
+useful half of the answer.
 
 **Ties.** Within 5% on cost, the simpler option wins, because an index brings work the cost misses:
 builds, tuning and keeping it in sync.
@@ -133,6 +151,5 @@ for simplicity counts against it.
 
 ## What I would do next
 
-- Predict index speed by counting distance computations, which do not depend on the scheduler.
 - Learn the size of the prediction error from past `validate` runs, not from rules of thumb.
 - Add product quantisation and on-disk indexes, which matter once vectors no longer fit in memory.
