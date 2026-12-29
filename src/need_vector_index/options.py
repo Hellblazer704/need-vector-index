@@ -82,6 +82,8 @@ def default_options(use_faiss: bool | None = None) -> list[Option]:
 
 
 def ivf_lists(option: Option, n: int) -> int:
+    if "lists" in dict(option.params):
+        return option["lists"]
     # FAISS wants at least 39 training points per list.
     return max(1, min(int(option["lists_per_sqrt_n"] * math.sqrt(n)), n // 39))
 
@@ -136,6 +138,13 @@ class Built:
         else:
             self._filters = [nv.RowFilter(m) for m in masks]
 
+    def replace_rows(self, base: np.ndarray, masks: np.ndarray | None) -> None:
+        """Refill a trained IVF index with other rows, keeping its lists."""
+        self._index.reset()
+        self._index.add(base)
+        self.base = base
+        self.set_filters(masks)
+
     def search(self, queries, k, effort, filter_of=None, threads=1) -> np.ndarray:
         """Row ids, shape (queries, k), padded with -1."""
         if not self._faiss:
@@ -174,6 +183,8 @@ def _build_faiss(option: Option, base: np.ndarray, metric: str, threads: int):
     else:
         quantizer = faiss.IndexFlat(d, kind)
         index = faiss.IndexIVFFlat(quantizer, d, ivf_lists(option, len(base)), kind)
+        # Forecasts train a sample with the full-size number of lists, so few points is expected.
+        index.cp.min_points_per_centroid = 1
         index.train(base)
     index.add(base)
     return index

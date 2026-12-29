@@ -4,10 +4,11 @@ import json
 
 import numpy as np
 import pytest
+from conftest import clustered
 
 import need_vector_index as nvi
 from need_vector_index.data import filter_mask
-from need_vector_index.measure import Truth, ground_truth, recall_per_query
+from need_vector_index.measure import Truth, ground_truth, measure_option, recall_per_query
 from need_vector_index.options import Built, default_options, memory_at
 from need_vector_index.problem import CostModel, InputError, Problem, Targets
 from need_vector_index.recommend import (
@@ -17,6 +18,7 @@ from need_vector_index.recommend import (
     cheapest,
     decide,
     extend_recall,
+    forecast_ivf,
     judge,
     power_law,
     sample_sizes,
@@ -133,6 +135,22 @@ def test_recall_counts_ties_and_skips_empty_filters():
     assert recall_per_query(p, truth, np.array([[1], [-1]])).tolist() == [1.0]
     assert recall_per_query(p, truth, np.array([[2], [-1]])).tolist() == [0.0]
     assert isinstance(truth, Truth)
+
+
+def test_ivf_forecast_uses_the_full_size_number_of_lists():
+    """The published miss: nprobe=2 covers far more of a small sample's few lists."""
+    pytest.importorskip("faiss")
+    option = next(o for o in default_options() if o.family == "faiss_ivf")
+    base, queries = clustered(20000, 24, 5, 150, 0.6), clustered(200, 24, 6, 150, 0.6)
+    full = Problem(base, queries, 10)
+    settings = nvi.Settings(threads=2)
+    measured = measure_option(option, full, ground_truth(full, 2), settings, timing=False)[0]
+    sample = full.subset(np.arange(2000))
+    naive = measure_option(option, sample, ground_truth(sample, 2), settings, timing=False)[0]
+    forecast = forecast_ivf(option, sample, 20000, settings, timing=False)
+    assert naive.recall - measured.recall > 0.05  # the trap is real on this data
+    assert abs(forecast.recall[0] - measured.recall) < naive.recall - measured.recall
+    assert not forecast.speed
 
 
 def test_filter_language():

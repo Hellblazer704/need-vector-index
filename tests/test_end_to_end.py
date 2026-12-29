@@ -15,6 +15,7 @@ from need_vector_index import (
     default_options,
     recommend,
     validate,
+    validate_many,
 )
 from need_vector_index.cli import main
 
@@ -76,6 +77,14 @@ def test_validation_runs_every_option_at_full_size(problem):
     assert len(v.measured) == sum(len(o.efforts) for o in FEW)
     assert v.true_best is min((e for e in v.measured if e.ok), key=lambda e: e.cost)
     assert v.regret is None or v.regret >= 0
+
+
+def test_validating_many_targets_measures_once(problem):
+    cases = [(Targets(recall=0.5), CostModel()), (Targets(p95_ms=1e-6), CostModel())]
+    easy, hopeless = validate_many(problem, cases, options=FEW, settings=FAST)
+    assert easy.recommendation.pick and easy.true_best
+    assert hopeless.outcome == "agreed_impossible" and hopeless.verdict_correct
+    assert [e.p95_ms for e in easy.measured] == [e.p95_ms for e in hopeless.measured]
 
 
 def test_selective_filter_does_not_hide_a_weak_scan():

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import platform
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 import numpy as np
 
@@ -18,8 +18,9 @@ from .measure import (
     measure_option,
     probe_scan,
     recall_per_query,
+    time_queries,
 )
-from .options import Option, default_options, memory_at
+from .options import Option, default_options, ivf_lists, memory_at
 from .problem import CostModel, InputError, Problem, Targets
 
 MIN_SAMPLE = 400
@@ -126,6 +127,65 @@ def scaled_recall(option, sample: Problem, total: int, settings: Settings) -> li
     return out
 
 
+@dataclass
+class IvfForecast:
+    recall: list[float]
+    doubt: list[float]
+    speed: list[tuple[float, float, float]]  # mean ms, p95 ms, qps; empty without timing
+
+
+def forecast_ivf(option, sample: Problem, total: int, settings: Settings, timing=True):
+    """Predict IVF from indexes that have as many lists as the full-size one will have.
+
+    The number of lists grows with the data. An index sized for the sample has fewer lists, so a
+    given nprobe covers a larger share of the rows and recall looks too good. With the full-size
+    list count there are only a few sample rows per list, and a row that helped place its own
+    centroid is too easy to find. So centroids are trained on one half of the sample and searched
+    over the other half, both ways round, with k shrunk to match as in scaled_recall.
+
+    What is left is still an estimate. Doubt is the recall lost with half the probes, so an option
+    passes only if it would survive the full index being twice as hard to search.
+    """
+    lists = ivf_lists(option, total)
+    halves = [sample.subset(np.arange(i, sample.rows, 2)) for i in (0, 1)]
+    used = max(1, min(lists, halves[1].rows // 2))
+    fixed = replace(option, params=(("lists", used),))
+    # Too small a sample for that many lists: probe the same share of them instead.
+    probes = [max(1, round(e * used / lists)) for e in option.efforts]
+    levels = sorted({q for p in probes for q in (p, max(1, p // 2))})
+    totals = dict.fromkeys(levels, 0.0)
+    for train, rows in (halves, halves[::-1]):
+        small = rows.with_k(max(1, round(rows.k * rows.rows / total)))
+        truth = ground_truth(small, settings.threads)
+        built, _, _ = build(fixed, train, settings)
+        built.replace_rows(small.base, small.masks)
+        for q in levels:
+            ids = built.search(small.queries, small.k, q, small.filter_of, settings.threads)
+            totals[q] += float(recall_per_query(small, truth, ids).mean()) / 2
+    recall = [totals[p] for p in probes]
+    doubt = [max(0.0, totals[p] - totals[max(1, p // 2)]) for p in probes]
+    out = IvfForecast(recall, doubt, [])
+    if not timing:
+        return out
+    built, _, _ = build(fixed, sample, settings)
+    # Time the same lists with the sample's rows repeated towards full size, then extend linearly:
+    # the work is a fixed scan of the centroids plus a share of the rows.
+    near = [time_queries(built, sample, p, settings) for p in probes]
+    row_bytes = memory_at(option, total, sample.dim, sample.kernel_metric) // total
+    rows = max(sample.rows, min(total, settings.probe_mb * 1_000_000 // row_bytes))
+    tiled = sample.subset(np.arange(rows) % sample.rows)
+    built.replace_rows(tiled.base, tiled.masks)
+    far = [time_queries(built, tiled, p, settings) for p in probes]
+    reach = (total - rows) / (rows - sample.rows) if rows > sample.rows else 0.0
+
+    def ahead(a, b):
+        return b + max(b - a, 0.0) * reach
+
+    for a, b in zip(near, far, strict=True):
+        out.speed.append((ahead(a[0], b[0]), ahead(a[1], b[1]), 1 / ahead(1 / a[2], 1 / b[2])))
+    return out
+
+
 def judge(e: Estimate, targets: Targets, margins: Margins) -> list[str]:
     out = []
     recall = e.recall - margins.recall_se * e.recall_se
@@ -180,46 +240,51 @@ def decide(estimates: list[Estimate]) -> tuple[str, Estimate | None, Estimate | 
     return ("not_needed_but_cheaper" if pick.is_index else "not_needed"), pick, plain
 
 
-def _predict(option, samples: list[list[Point]], total, sample, settings) -> list[Point]:
+def _predict(option, samples: list[list[Point]], total, sample, settings, timing=True):
     """Full-size Points from the same option measured on growing samples."""
     rows = [points[0].rows for points in samples]
+    if total == rows[-1]:
+        return samples[-1]
     trials = len(sample.queries) * sample.k
-    scan = option.family == "scan"
-    if scan and total > rows[-1]:
+    scan, ivf = option.family == "scan", option.family == "faiss_ivf"
+    if scan and timing:
         row_bytes = max(1, memory_at(option, total, sample.dim, sample.kernel_metric) // total)
         timed_rows, timed, build_s, cpu_s = probe_scan(option, sample, total, row_bytes, settings)
         grow = total / timed_rows
-    scaled = scaled_recall(option, sample, total, settings) if total > rows[-1] else None
+    scaled = scaled_recall(option, sample, total, settings)
+    forecast = forecast_ivf(option, sample, total, settings, timing) if ivf else None
     out = []
     for i, effort in enumerate(option.efforts):
         series = [points[i] for points in samples]
-        last = series[-1]
-        recall = extend_recall(rows, [p.recall for p in series], total, trials)
-        if scaled:
-            recall = min(recall, scaled[i])
-        if total == rows[-1]:
-            out.append(last)
+        recalls, last = [p.recall for p in series], series[-1]
+        if forecast:
+            recall, doubt = forecast.recall[i], forecast.doubt[i]
+        else:
+            recall = extend_recall(rows, recalls, total, trials)
+            # How far the same extrapolation overshoots a size that was measured.
+            doubt = 0.0
+            if len(rows) > 2:
+                guess = extend_recall(rows[:-1], recalls[:-1], rows[-1], trials)
+                doubt = max(0.0, guess - last.recall)
+            if scaled:
+                recall = min(recall, scaled[i])
+
+        def ahead(attr, low, high, series=series):
+            return power_law(rows, [getattr(p, attr) for p in series], total, low, high)
+
+        if not timing:
+            speed = (math.nan,) * 5
         elif scan:
             mean, p95, qps = timed[effort]
-            out.append(
-                Point(
-                    total, effort, recall, last.recall_se,
-                    mean * grow, p95 * grow, qps / grow, build_s * grow, cpu_s * grow,
-                )
-            )  # fmt: skip
+            speed = (mean * grow, p95 * grow, qps / grow, build_s * grow, cpu_s * grow)
         else:
-
-            def ahead(attr, low, high, series=series):
-                return power_law(rows, [getattr(p, attr) for p in series], total, low, high)
-
-            qps = 1 / power_law(rows, [1 / p.qps for p in series], total, 0.0, 1.0)
-            out.append(
-                Point(
-                    total, effort, recall, last.recall_se,
-                    ahead("mean_ms", 0.0, 1.0), ahead("p95_ms", 0.0, 1.0), qps,
-                    ahead("build_s", 1.0, 1.5), ahead("build_cpu_s", 1.0, 1.5),
-                )
-            )  # fmt: skip
+            built = (ahead("build_s", 1.0, 1.5), ahead("build_cpu_s", 1.0, 1.5))
+            if ivf:
+                speed = (*forecast.speed[i], *built)
+            else:
+                qps = 1 / power_law(rows, [1 / p.qps for p in series], total, 0.0, 1.0)
+                speed = (ahead("mean_ms", 0.0, 1.0), ahead("p95_ms", 0.0, 1.0), qps, *built)
+        out.append(Point(total, effort, recall, math.hypot(last.recall_se, doubt), *speed))
     return out
 
 
@@ -240,26 +305,38 @@ def describe_machine(settings: Settings) -> dict:
     }
 
 
-def recommend(
+@dataclass
+class Forecast:
+    """Full-size predictions. They hold for any targets and cost model."""
+
+    points: list[tuple[Option, int, Point]]  # option, memory in bytes, prediction
+    skipped: list[str]
+    warnings: list[str]
+    context: dict
+
+    def judge(self, targets: Targets, cost: CostModel, margins: Margins) -> Recommendation:
+        estimates = [
+            make_estimate(option, point, memory, targets, cost, margins)
+            for option, memory, point in self.points
+        ]
+        context = {**self.context, "targets": asdict(targets), "cost_model": asdict(cost)}
+        return Recommendation(
+            *decide(estimates), estimates, list(self.skipped), list(self.warnings), context
+        )
+
+
+def forecast(
     problem: Problem,
-    targets: Targets,
     *,
     total_rows: int | None = None,
     sample_rows: int | None = None,
-    cost: CostModel | None = None,
     options: list[Option] | None = None,
     settings: Settings | None = None,
-    margins: Margins | None = None,
-    prune: bool = True,
+    memory_limit_mb: float | None = None,
     progress: Callable[[str], None] = lambda _: None,
-) -> Recommendation:
-    """Say whether this workload needs a vector index and what to use.
-
-    total_rows:  size to plan for, when it is larger than the data given.
-    sample_rows: rows to measure on. Default: everything up to 20,000 rows, else a tenth of the
-                 data, between 20,000 and 200,000 rows.
-    """
-    cost, settings, margins = cost or CostModel(), settings or Settings(), margins or Margins()
+) -> Forecast:
+    """Measure every option on samples and predict it at full size."""
+    settings = settings or Settings()
     options = default_options() if options is None else options
     total = total_rows or problem.rows
     if total < problem.rows:
@@ -281,7 +358,7 @@ def recommend(
     skipped, live = [], []
     for option in options:
         mb = memory_at(option, total, problem.dim, problem.kernel_metric) / 1e6
-        if prune and targets.memory_mb is not None and mb > targets.memory_mb:
+        if memory_limit_mb is not None and mb > memory_limit_mb:
             skipped.append(f"{option.label}: needs {mb:.4g} MB, over the memory target")
         else:
             live.append(option)
@@ -296,7 +373,7 @@ def recommend(
                 f"{thin} of {len(problem.queries)} queries match fewer than k rows in the sample, "
                 "so their recall is judged on fewer results."
             )
-    estimates = []
+    points = []
     for option in live:
         progress(option.label)
         # A scan's speed at full size comes from probe_scan, so samples only need its recall.
@@ -307,9 +384,7 @@ def recommend(
         ]
         memory = memory_at(option, total, problem.dim, problem.kernel_metric)
         for point in _predict(option, samples, total, subsets[-1], settings):
-            estimates.append(make_estimate(option, point, memory, targets, cost, margins))
-
-    verdict, pick, plain = decide(estimates)
+            points.append((option, memory, point))
     context = {
         "rows": total,
         "measured_rows": sizes,
@@ -319,8 +394,37 @@ def recommend(
         "k": problem.k,
         "metric": problem.metric,
         "filtered_queries": 0 if problem.filter_of is None else int((problem.filter_of >= 0).sum()),
-        "targets": asdict(targets),
-        "cost_model": asdict(cost),
         "machine": describe_machine(settings),
     }
-    return Recommendation(verdict, pick, plain, estimates, skipped, warnings, context)
+    return Forecast(points, skipped, warnings, context)
+
+
+def recommend(
+    problem: Problem,
+    targets: Targets,
+    *,
+    total_rows: int | None = None,
+    sample_rows: int | None = None,
+    cost: CostModel | None = None,
+    options: list[Option] | None = None,
+    settings: Settings | None = None,
+    margins: Margins | None = None,
+    prune: bool = True,
+    progress: Callable[[str], None] = lambda _: None,
+) -> Recommendation:
+    """Say whether this workload needs a vector index and what to use.
+
+    total_rows:  size to plan for, when it is larger than the data given.
+    sample_rows: rows to measure on. Default: everything up to 20,000 rows, else a tenth of the
+                 data, between 20,000 and 200,000 rows.
+    """
+    result = forecast(
+        problem,
+        total_rows=total_rows,
+        sample_rows=sample_rows,
+        options=options,
+        settings=settings,
+        memory_limit_mb=targets.memory_mb if prune else None,
+        progress=progress,
+    )
+    return result.judge(targets, cost or CostModel(), margins or Margins())
