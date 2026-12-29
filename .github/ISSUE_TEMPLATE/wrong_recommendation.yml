@@ -1,0 +1,16 @@
+name: Wrong recommendation
+description: The advice did not hold up at full size
+labels: [recommendation]
+body:
+  - type: textarea
+    attributes:
+      label: Report from `need-vector-index validate`
+      description: The .md report is enough. It holds no vectors, but check the option names and sizes are fine to share.
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Embedding model or kind of vectors
+  - type: textarea
+    attributes:
+      label: Anything unusual about the data or the filters?

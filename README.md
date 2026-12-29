@@ -1,5 +1,7 @@
 # need-vector-index
 
+[![CI](https://github.com/Hellblazer704/need-vector-index/actions/workflows/ci.yml/badge.svg)](https://github.com/Hellblazer704/need-vector-index/actions/workflows/ci.yml)
+
 Do your embeddings need a vector index? Often a plain scan is fast enough, especially with filters,
 and it has nothing to build, tune or keep in sync. This tool measures the options on **your**
 vectors, queries and filters, on your machine, and names the cheapest one that meets your targets.
@@ -7,7 +9,8 @@ vectors, queries and filters, on your machine, and names the cheapest one that m
 It compares exact float32, int8 and binary scans (no index) with HNSW (hnswlib, FAISS) and IVF
 (FAISS), and it can check its own advice against a full-size run.
 
-> Early version (0.1.0). It has been tested on small synthetic data only. See [Limits](#limits).
+> Early version (0.1.0), checked on one real dataset (GloVe word vectors, up to 300,000 rows) and
+> small synthetic ones. See [the results](#does-the-advice-hold-up) and [Limits](#limits).
 
 ## Install
 
@@ -66,7 +69,10 @@ print(recommendation_text(result))
 4. **Predict the full size.**
    - Scan speed is timed on the sample repeated to full size (up to 256 MB, then scaled), because a
      small sample fits in the CPU cache and looks too fast.
-   - Index latency and build time follow a power law fitted to the three sample sizes.
+   - HNSW latency, and build time for every index, follow a power law fitted to the three sample
+     sizes.
+   - IVF is sampled with as many lists as the full index will have. Its centroids are trained on one
+     half of the sample and searched over the other, and it must still pass with half the probes.
    - Recall is assumed to fall as the data grows. For scans with rerank, k and the candidate budget
      are also shrunk to match the sample, and the lower of the two predictions is used.
 5. **Pick the cheapest** option that clears the targets with a margin (one standard error on recall,
@@ -81,42 +87,75 @@ The scans and hnswlib share the same distance kernels, picked at run time for th
 
 ## Does the advice hold up?
 
-Six small runs so far. Each one recommended from a 10% sample, then measured all 29 settings at full
-size. Five picks were the true cheapest option, and one failed its target.
+Each check recommends from a 10% sample, then measures all 29 settings at full size and compares.
 
-| Rows x dims | Case | Pick from the sample | At full size |
-|---|---|---|---|
-| 20,000 x 128 | relaxed latency | int8 scan (no index) | cheapest |
-| 20,000 x 128 | p95 0.25 ms, 50 queries/s | FAISS IVF, nprobe=8 | cheapest |
-| 20,000 x 128 | 2,000 queries/s load | FAISS IVF, nprobe=8 | cheapest |
-| 20,000 x 128 | filters matching 1% of rows | int8 scan (no index) | cheapest |
-| 30,000 x 64 | relaxed latency | int8 scan (no index) | cheapest |
-| 30,000 x 64 | p95 0.15 ms, 50 queries/s | FAISS IVF, nprobe=2 | **miss**: recall 0.864, target 0.95 |
+### Real vectors
 
-"Is an index needed?" was answered correctly in all six: none of these cases needed one, though in
-three an index was cheaper to run.
+[GloVe](https://nlp.stanford.edu/projects/glove/) word vectors, 100 dimensions, cosine, recall@10,
+300 held-out queries. The targets were committed before any full-size GloVe result was seen:
 
-**The miss.** Recall was predicted at 0.988. The sample's IVF index has fewer lists than the full
-one, so probing 2 of them covers a larger share of the data. The tool does not correct for this yet.
+- **relaxed**: recall 0.95, p95 50 ms, 1 query/s of load
+- **tight**: recall 0.90, p95 1 ms, 100 queries/s of load
+- **throughput**: recall 0.90, 5,000 queries/s possible on 4 threads, 1,000 queries/s of load
 
-**Read these with care.**
+| Rows | Case | Index needed? Said / truth | Pick from the sample | Pick at full size |
+|---|---|---|---|---|
+| 300,000 | relaxed | no / no | int8 scan | cheapest |
+| 300,000 | tight | **yes / yes** | HNSW M=32, ef=128 | meets targets, costs 10% more than the best |
+| 300,000 | throughput | **yes / yes** | HNSW M=32, ef=128 | meets targets, costs 3% more |
+| 300,000, filters matching 1% | relaxed | no / no | int8 scan | cheapest |
+| 300,000, filters matching 1% | tight | no / no | int8 scan | cheapest |
+| 300,000, filters matching 1% | throughput | no / no | int8 scan | cheapest |
+| 100,000 | relaxed | no / no | int8 scan | cheapest |
+| 100,000 | tight | **yes / no (wrong)** | HNSW M=32, ef=128 | meets targets, costs 77% more |
+| 100,000 | throughput | no / no | HNSW M=32, ef=128 | meets targets, costs 93% more |
 
-- The data is synthetic clusters, not real embeddings, and the sizes are small. No case tested here
-  actually needed an index.
-- I changed how recall is predicted after seeing early runs on the 20,000-row data, so only the
-  30,000-row runs used data the method had not been adjusted on.
-- Speed predictions were rough: single p95 values ranged from 0.45 to 3.3 times the measured one.
-- Conditions: Intel Core Ultra 5 225H, 14.9 GB RAM, Windows 11, AVX-VNNI kernels, GCC 16.1,
-  Python 3.11.9, FAISS 1.16.1, recall@10 target 0.95, 200 queries. It was a laptop in normal use,
-  not an isolated benchmark machine.
+All nine picks met their targets, five were the cheapest option, and "is an index needed?" was right
+eight times out of nine. The three cases in each group share one set of measurements, so this is
+three independent runs, not nine.
 
-Full reports are in [benchmarks/results](benchmarks/results). Repeat them with
-`python benchmarks/synthetic_validation.py`.
+- **The wrong answer.** At 100,000 rows the int8 scan was predicted at a p95 of 1.21 ms and measured
+  at 0.80 ms, so it would have met the 1 ms target without an index.
+- **The costly picks.** The cheapest option there, HNSW M=16 with ef=128, reached a recall of 0.906
+  against a target of 0.90. Its prediction was too close to call, so the tool chose a safer one.
+- **Filters change the answer.** With 1% filters the int8 scan took 0.09 ms (p95) at 300,000 rows,
+  against 2.2 ms without them.
+- **Predictions are rough.** Single p95 predictions ranged from 0.31 to 3.7 times the measured value.
+  Recall was predicted at most 0.034 too high, but up to 0.32 too low (IVF with filters).
+
+### Synthetic vectors, and a miss
+
+An earlier version ran six checks on small synthetic clusters (20,000 x 128 and 30,000 x 64). Five
+picks were the cheapest option. **One failed its target**: FAISS IVF with nprobe=2 was predicted at
+0.988 recall and measured at 0.864, against a target of 0.95.
+
+The sample's IVF index had fewer lists than the full one, so probing 2 of them covered a larger share
+of the data. The first fix, using the full-size number of lists, did worse on test data: each centroid
+then had so few sample rows that they were too easy to find. Training on one half of the sample and
+searching the other half fixed that. Repeating the failed check now predicts 0.897 for that option
+and rejects it, and the new pick (nprobe=8) was the cheapest. That repeat uses the same data as the
+miss, so the GloVe runs above are the fairer test.
+
+### Conditions
+
+Intel Core Ultra 5 225H, 14.9 GB RAM, Windows 11, balanced power plan on mains power, AVX-VNNI
+kernels, GCC 16.1, Python 3.11.9, FAISS 1.16.1, 4 threads for throughput and builds. The 300,000-row
+unfiltered run had the laptop to itself. A web browser was open during the 100,000-row run, the
+repeated synthetic check and possibly part of the filtered run, so those timings are less certain.
+
+Full reports are in [benchmarks/results](benchmarks/results). The scripts that made them are
+`benchmarks/glove_validation.py` and `benchmarks/synthetic_validation.py`. GloVe is published under the
+[Public Domain Dedication and License](https://opendatacommons.org/licenses/pddl/); I used the first
+300,300 rows of the copy prepared by [ann-benchmarks](https://github.com/erikbern/ann-benchmarks). The
+data is not included here.
 
 ## Limits
 
-- Predictions come from a sample and can be wrong. Recall for binary codes with little oversampling
-  and latency for IVF are the least reliable. Run `validate` before you depend on an answer.
+- Predictions come from a sample and can be wrong, most of all when an option sits close to a target.
+  IVF recall is usually predicted too low, so a good IVF option can be passed over. Run `validate`
+  before you depend on an answer.
+- GloVe holds word vectors. Modern text embeddings, with 384 to 3,072 dimensions, are not checked yet,
+  and neither are filters from real metadata.
 - Timings include the Python call, about the same for every option, and need a quiet machine.
   Each query's latency is the median of three passes, which hides rare spikes.
 - FAISS takes one filter per call, so its throughput suffers when every query has its own filter.
@@ -143,12 +182,7 @@ It bundles unmodified [hnswlib](https://github.com/nmslib/hnswlib) 0.8.0 headers
 optionally uses [FAISS](https://github.com/facebookresearch/faiss) (MIT). The AVX2 popcount uses the
 nibble-lookup method published by Wojciech Muła.
 
-## Develop
+## Contributing
 
-```
-pip install -e ".[test,faiss]"
-pytest
-ruff check . && ruff format --check .
-```
-
+See [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
 MIT licensed.
