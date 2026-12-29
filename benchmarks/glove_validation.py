@@ -10,7 +10,6 @@ import json
 import time
 from pathlib import Path
 
-import h5py
 import numpy as np
 
 from need_vector_index import CostModel, Problem, Targets, validate_many, validation_text
@@ -24,6 +23,8 @@ CASES = {
 
 
 def load(path, rows, queries, offset=0):
+    import h5py  # here, because dbpedia_validation.py uses this file without it
+
     with h5py.File(path, "r") as f:
         block = f["train"][offset : offset + rows + queries]
     if not np.abs(block).sum(axis=1).all():

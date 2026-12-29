@@ -17,6 +17,7 @@ from .measure import (
     ground_truth,
     measure_option,
     probe_scan,
+    random_read_ns,
     recall_per_query,
     time_queries,
     timing_noise,
@@ -79,6 +80,13 @@ class Recommendation:
     context: dict
 
     @property
+    def near_misses(self) -> list[Estimate]:
+        """Options within the known error of the targets that would cost less than the pick."""
+        limit = self.pick.cost if self.pick else math.inf
+        near = [e for e in self.estimates if e.borderline and e.cost < limit]
+        return sorted(near, key=lambda e: e.cost)
+
+    @property
     def need_index(self) -> bool | None:
         """None when nothing tested meets the targets, or when it is too close to call."""
         if self.verdict in ("impossible", "too_close"):
@@ -112,14 +120,20 @@ def extend_recall(rows, recalls, total: int, trials: int) -> float:
     return float(min(recalls[-1], 1 / (1 + math.exp(z))))
 
 
-def scaled_recall(option, sample: Problem, total: int, settings: Settings) -> list[float] | None:
-    """Recall of a scan with rerank, with the candidate budget shrunk to match the sample.
+def scaled_recall(
+    option, sample: Problem, total: int, settings: Settings
+) -> list[tuple[float, float]] | None:
+    """(low, high) recall of a scan with rerank, with the candidate budget shrunk to the sample.
 
     In a sample holding a fraction f of the rows, a row's rank by approximate distance is about f
     times its rank in the full data. So "top k found among R candidates" at full size corresponds to
     "top k*f found among R*f" here. Using the full budget on a sample looks far too good: with a
-    selective filter it can cover every matching row. When k*f is below 1, the sample's single
-    nearest neighbour stands in, which is a harder case and so errs on the low side.
+    selective filter it can cover every matching row.
+
+    When k*f is below 1, the sample's single nearest neighbour stands in for the k-th one of the
+    full data. The k-th is the hardest to find, so that alone is a low estimate. The j-th neighbour
+    has R/j candidates per place instead of R/k, so averaging over budgets of R*f*k/j gives a second
+    one. It is high, because it ignores that nearer neighbours are also packed closer together.
     """
     if option.family != "scan" or option["rerank"] == "none":
         return None
@@ -127,11 +141,19 @@ def scaled_recall(option, sample: Problem, total: int, settings: Settings) -> li
     small = sample.with_k(max(1, round(sample.k * f)))
     truth = ground_truth(small, settings.threads)
     built, _, _ = build(option, small, settings)
+
+    def found(factor):
+        ids = built.search(small.queries, small.k, factor, small.filter_of, settings.threads)
+        return float(recall_per_query(small, truth, ids).mean())
+
     out = []
     for effort in option.efforts:
         factor = max(1, round(effort * sample.k * f / small.k))
-        ids = built.search(small.queries, small.k, factor, small.filter_of, settings.threads)
-        out.append(float(recall_per_query(small, truth, ids).mean()))
+        low = high = found(factor)
+        if small.k == 1:
+            high = sum(found(max(1, round(factor / part))) for part in (1 / 8, 3 / 8, 5 / 8, 7 / 8))
+            high /= 4
+        out.append((low, max(low, high)))
     return out
 
 
@@ -152,6 +174,43 @@ def extend_graph_recall(rows, recalls, total: int, trials: int) -> tuple[float, 
     grow = math.log(total / rows[-1])
     low, expected = (min(last, 1 / (1 + math.exp(z[1] + part * rate * grow))) for part in (1, 0.5))
     return low, expected, last
+
+
+def extend_graph_speed(
+    rows, series: list[Point], total: int, near_ns: float, far_ns: float, share=None
+):
+    """(mean ms, p95 ms) of an HNSW search at `total` rows: distances computed x cost of each.
+
+    The cost of a distance grows once the graph outgrows the CPU cache, which a small sample cannot
+    show. So it is measured, with random reads at both sizes. What a distance costs beyond the read,
+    such as keeping the candidate list, is taken as fixed.
+
+    The count barely grows for most queries, and is extended at half the latest rate, as for recall.
+    `share` is the part of the rows each query's filter allows, for an index that keeps walking
+    until it has found enough of them. With a selective filter that can take most of a sample, and
+    a larger graph gives it more to visit. Those queries grow in step with the data, up to the count
+    at which they would have found enough. They make up the slow tail, so counts are extended one by one.
+    """
+    last = series[-1]
+    now = last.distances
+    rate = np.zeros(len(now))
+    limit = np.full(len(now), float(total))
+    if len(rows) > 1:
+        before = np.median(series[-2].distances)
+        typical = math.log(np.median(now) / before) / math.log(rows[-1] / rows[-2])
+        rate += float(np.clip(typical, 0.0, 1.0)) / 2
+    if share is not None:
+        swept = (share < 1) & (now > rows[-1] / 2)
+        rate[swept] = 1.0
+        if not swept.all():
+            per_find = np.median((now * share)[~swept])  # distances per allowed row
+            limit[swept] = np.maximum(now, per_find / np.maximum(share, 1e-9))[swept]
+    then = np.minimum(now * (total / rows[-1]) ** rate, np.minimum(limit, total))
+    cost = last.mean_ms / now.mean()
+    grown = cost + max(0.0, far_ns - near_ns) / 1e6
+    # How much the timed tail exceeds what the counts explain.
+    tail = last.p95_ms / (np.percentile(now, 95) * cost)
+    return float(then.mean() * grown), float(np.percentile(then, 95) * grown * tail)
 
 
 @dataclass
@@ -276,10 +335,12 @@ def decide(estimates: list[Estimate]) -> tuple[str, Estimate | None, Estimate | 
     pick = cheapest(estimates)
     plain = cheapest([e for e in estimates if not e.is_index])
     if plain is None:
-        # Whether an index is needed turns on the scans. With no pick, any near miss leaves it open.
-        if any(e.borderline and (pick is None or not e.is_index) for e in estimates):
+        # Whether an index is needed turns on the scans. If all of them clearly fail but an index
+        # comes close, an index is the only hope, even though no single one can be named.
+        if any(e.borderline and not e.is_index for e in estimates):
             return "too_close", pick, None
-        return ("impossible" if pick is None else "needed"), pick, None
+        hope = pick is not None or any(e.borderline for e in estimates)
+        return ("needed" if hope else "impossible"), pick, None
     return ("not_needed_but_cheaper" if pick.is_index else "not_needed"), pick, plain
 
 
@@ -290,12 +351,16 @@ def _predict(option, samples: list[list[Point]], total, sample, settings, timing
         return samples[-1]
     trials = len(sample.queries) * sample.k
     scan, ivf = option.family == "scan", option.family == "faiss_ivf"
-    # One tail ratio per option: a p95 extrapolated on its own is mostly noise.
-    tail = float(np.median([p.p95_ms / p.mean_ms for points in samples for p in points]))
     if scan and timing:
         row_bytes = max(1, memory_at(option, total, sample.dim, sample.kernel_metric) // total)
         timed_rows, timed, build_s, cpu_s = probe_scan(option, sample, total, row_bytes, settings)
         grow = total / timed_rows
+    if timing and not scan and not ivf:
+        share = None
+        if option.family == "hnswlib" and sample.filter_of is not None:  # FAISS stops regardless
+            allowed = np.append(sample.masks.mean(1), 1.0)  # filter -1, no filter, reads the 1.0
+            share = allowed[sample.filter_of]
+        near_ns, far_ns = (random_read_ns(option, n, sample, settings) for n in (rows[-1], total))
     scaled = scaled_recall(option, sample, total, settings)
     forecast = forecast_ivf(option, sample, total, settings, timing) if ivf else None
     out = []
@@ -316,7 +381,8 @@ def _predict(option, samples: list[list[Point]], total, sample, settings, timing
                 guess = extend_recall(rows[:-1], recalls[:-1], rows[-1], trials)
                 doubt = max(0.0, guess - last.recall)
             if scaled:
-                recall = min(recall, scaled[i])
+                low, high = (min(recall, r) for r in scaled[i])
+                recall, doubt = (low + high) / 2, max(doubt, (high - low) / 2)
 
         def ahead(attr, low, high, series=series):
             return power_law(rows, [getattr(p, attr) for p in series], total, low, high)
@@ -331,12 +397,12 @@ def _predict(option, samples: list[list[Point]], total, sample, settings, timing
             if ivf:
                 speed = (*forecast.speed[i], *built)
             else:
-                # The smallest sample is left out for the same reason as in extend_graph_recall.
-                mean = power_law(rows[-2:], [p.mean_ms for p in series[-2:]], total, 0.0, 0.5)
+                mean, p95 = extend_graph_speed(rows, series, total, near_ns, far_ns, share)
                 qps = last.qps * last.mean_ms / mean
-                speed = (mean, mean * tail, qps, *built)
+                speed = (mean, p95, qps, *built)
         se = math.hypot(last.recall_se, doubt)
-        out.append(Point(total, effort, recall, se, *speed, max(high, recall + last.recall_se)))
+        best_case = max(high, recall + last.recall_se)
+        out.append(Point(total, effort, recall, se, *speed, recall_high=best_case))
     return out
 
 

@@ -142,6 +142,9 @@ PYBIND11_MODULE(_native, m) {
         return out;
     });
 
+    m.def("random_read_ns", &random_read_ns, py::arg("rows"), py::arg("row_bytes"), py::arg("dim"),
+          py::arg("visits"), py::arg("seed") = 0, py::call_guard<py::gil_scoped_release>());
+
     py::class_<RowFilter, FilterPtr>(m, "RowFilter")
         .def(py::init([](const py::array_t<bool, py::array::c_style>& mask) {
             if (mask.ndim() != 1) throw std::invalid_argument("mask must be 1-D");
@@ -185,5 +188,14 @@ PYBIND11_MODULE(_native, m) {
         .def("search", &search<HnswIndex>, py::arg("queries"), py::arg("k"), py::arg("effort") = 64,
              py::arg("filters") = std::vector<FilterPtr>{}, py::arg("filter_of") = py::none(),
              py::arg("threads") = 1)
+        .def("count_distances",
+             [](const HnswIndex& index, const F32& query, size_t k, size_t effort, FilterPtr filter) {
+                 if (query.ndim() != 1 || size_t(query.shape(0)) != index.dim())
+                     throw std::invalid_argument("expected one query of the index's dimension");
+                 if (filter && filter->allowed.size() != index.rows())
+                     throw std::invalid_argument("filter length does not match the base vectors");
+                 return index.count_distances(query.data(), k, effort, filter.get());
+             },
+             py::arg("query"), py::arg("k"), py::arg("effort"), py::arg("filter") = py::none())
         .def_property_readonly("memory_bytes", &HnswIndex::memory_bytes);
 }

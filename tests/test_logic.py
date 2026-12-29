@@ -8,16 +8,18 @@ from conftest import clustered
 
 import need_vector_index as nvi
 from need_vector_index.data import filter_mask
-from need_vector_index.measure import Truth, ground_truth, measure_option, recall_per_query
+from need_vector_index.measure import Point, Truth, ground_truth, measure_option, recall_per_query
 from need_vector_index.options import Built, default_options, memory_at
 from need_vector_index.problem import CostModel, InputError, Problem, Targets
 from need_vector_index.recommend import (
     NO_MARGINS,
     Estimate,
     Margins,
+    Recommendation,
     cheapest,
     decide,
     extend_graph_recall,
+    extend_graph_speed,
     extend_recall,
     forecast_ivf,
     judge,
@@ -84,7 +86,10 @@ def test_too_close_to_call():
     assert decide([near, est("other scan"), graph])[0] == "not_needed"
     far = est("scan", failures=["p95"])
     assert decide([far, graph, est("g2", True, failures=["p95"], borderline=True)])[0] == "needed"
-    assert decide([far, est("g2", True, failures=["p95"], borderline=True)])[0] == "too_close"
+    # Every scan clearly fails, so an index is needed even if no single one clearly passes.
+    unsure = est("g2", True, failures=["p95"], borderline=True)
+    assert decide([far, unsure])[:2] == ("needed", None)
+    assert decide([far, est("g3", True, failures=["p95"])])[0] == "impossible"
 
 
 def test_hopeful_judging_uses_the_error_the_other_way():
@@ -104,6 +109,53 @@ def test_graph_recall_range():
     assert extend_graph_recall(rows, [0.9, 0.91, 0.92], 80000, 4000)[1] == pytest.approx(
         0.92, abs=1e-3
     )
+
+
+def _graph(rows, counts, ms=0.1):
+    return Point(rows, 64, 0.9, 0.01, ms, 2 * ms, 1.0, 1.0, 1.0, np.asarray(counts, float))
+
+
+def test_graph_speed_is_count_times_cost():
+    rows, total = [5_000, 10_000], 100_000
+    flat = [_graph(5_000, [1000] * 20), _graph(10_000, [1000] * 20)]
+    assert extend_graph_speed(rows, flat, total, 20, 20) == pytest.approx((0.1, 0.2))
+    # Each distance costs 100 ns here, 40 of them more once the graph leaves the cache.
+    assert extend_graph_speed(rows, flat, total, 20, 60)[0] == pytest.approx(0.14)
+    # The count grew by sqrt(2) per doubling, and is extended at half that rate.
+    grew = [_graph(5_000, [1000] * 20), _graph(10_000, [1000 * 2**0.5] * 20)]
+    assert extend_graph_speed(rows, grew, total, 20, 20)[0] == pytest.approx(0.1 * 10**0.25)
+
+
+def test_graph_speed_follows_selective_filters():
+    rows, total = [5_000, 10_000], 100_000
+    # One query in ten has a filter so selective that it walked nearly the whole sample.
+    share = np.array([1.0] * 18 + [0.001] * 2)
+    series = [_graph(5_000, [1000] * 18 + [4_900] * 2), _graph(10_000, [1000] * 18 + [9_800] * 2)]
+    plain = extend_graph_speed(rows, series, total, 20, 20)[1]
+    filtered = extend_graph_speed(rows, series, total, 20, 20, share)[1]
+    assert filtered == pytest.approx(10 * plain, rel=0.1)
+    # With a wider filter the walk ends once enough rows are found, long before all are visited.
+    share[-2:] = 0.05
+    assert extend_graph_speed(rows, series, total, 20, 20, share)[1] < 3 * plain
+
+
+def test_distances_are_counted(data):
+    base, queries = data
+    problem = Problem(base, queries, 10, "l2")
+    for option in default_options():
+        if "HNSW" not in option.label:
+            continue
+        built = Built(option, problem.base, problem.kernel_metric, 1)
+        few, many = (built.count_distances(problem.queries, 10, ef) for ef in (16, 256))
+        assert (few >= 10).all() and (many <= 2 * len(base)).all() and many.mean() > few.mean()
+
+
+def test_near_misses_are_reported_only_when_cheaper():
+    pick = est("pick", cost=2.0)
+    near = est("near", cost=1.0, failures=["recall"], borderline=True)
+    dear = est("dear", cost=3.0, failures=["recall"], borderline=True)
+    r = Recommendation("not_needed", pick, pick, [pick, near, dear], [], [], {})
+    assert [e.name for e in r.near_misses] == ["near"]
 
 
 def test_power_law_extends_and_clamps():

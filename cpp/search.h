@@ -63,6 +63,8 @@ class HnswIndex {
               size_t threads, uint64_t seed, Isa isa);
     ~HnswIndex();
     std::vector<Hit> search(const float* q, size_t k, size_t ef, const RowFilter* filter) const;
+    // Distance computations one search needs.
+    uint64_t count_distances(const float* q, size_t k, size_t ef, const RowFilter* filter) const;
     size_t memory_bytes() const;
     size_t rows() const { return n_; }
     size_t dim() const { return d_; }
@@ -73,5 +75,8 @@ class HnswIndex {
     std::unique_ptr<Space> space_;
     std::unique_ptr<hnswlib::HierarchicalNSW<float>> graph_;
 };
+
+// Nanoseconds per distance when rows are visited at random. See hnsw.cpp.
+double random_read_ns(size_t rows, size_t row_bytes, size_t d, size_t visits, uint64_t seed);
 
 }  // namespace nvi

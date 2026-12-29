@@ -101,7 +101,7 @@ def _compare(predicted: Forecast, actual, targets: Targets, cost: CostModel) -> 
         pick = next(e for e in measured if e.name == rec.pick.name)
     regret = None
     if pick is None:
-        if rec.verdict == "too_close":
+        if rec.near_misses:
             outcome = "undecided"
         else:
             outcome = "agreed_impossible" if best is None else "missed_a_fit"

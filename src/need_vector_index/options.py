@@ -170,6 +170,25 @@ class Built:
             out[rows] = self._index.search(queries[rows], k, params=params(sel))[1]
         return out
 
+    def count_distances(self, queries, k, effort, filter_of=None) -> np.ndarray:
+        """Distance computations each query needs in an HNSW graph."""
+        which = np.full(len(queries), -1) if filter_of is None else filter_of
+        out = np.empty(len(queries))
+        if self._faiss:
+            import faiss
+
+            for i in range(len(queries)):
+                faiss.cvar.hnsw_stats.reset()
+                self.search(
+                    queries[i : i + 1], k, effort, None if which[i] < 0 else which[i : i + 1]
+                )
+                out[i] = faiss.cvar.hnsw_stats.ndis
+        else:
+            for i, f in enumerate(which):
+                chosen = self._filters[f] if f >= 0 else None
+                out[i] = self._index.count_distances(queries[i], k, effort, chosen)
+        return np.maximum(out, 1)
+
 
 def _build_faiss(option: Option, base: np.ndarray, metric: str, threads: int):
     import faiss

@@ -104,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
             result = recommend(
                 problem, targets, total_rows=a.total_rows, sample_rows=a.sample_rows, **common
             )
-            text, good = recommendation_text(result), result.pick is not None
+            text, good = recommendation_text(result), result.verdict != "impossible"
         else:
             if not 0 < a.fraction < 1:
                 raise InputError("--fraction must be between 0 and 1")

@@ -24,6 +24,10 @@ _OUTCOME = {
 }
 
 
+def _cost(e: Estimate) -> float:
+    return e.cost
+
+
 def _num(x: float) -> str:
     if not math.isfinite(x):
         return "-"
@@ -82,11 +86,17 @@ def recommendation_text(r: Recommendation) -> str:
     out = [f"# {_HEADLINE[r.verdict]}", ""]
     if r.pick:
         out += [f"**Use: {r.pick.name}**", "", _line(r.pick), ""]
-    if r.verdict == "too_close":
-        near = [e for e in r.estimates if e.borderline and (r.pick is None or not e.is_index)]
-        near.sort(key=lambda e: e.cost)
+    if r.verdict == "needed" and not r.pick:
+        out += ["No plain scan comes close. Which index to use is less clear.", ""]
+    near = r.near_misses
+    if r.verdict == "too_close" and r.pick:  # it turns on the scans, whatever they cost
+        near = sorted((e for e in r.estimates if e.borderline and not e.is_index), key=_cost)
+    if near:
+        cheaper = r.pick and near[0].cost < r.pick.cost
         out += [
-            "These may meet the targets, but the predicted margin is smaller than the known error:",
+            "These may meet the targets"
+            + (f" and cost up to {1 - near[0].cost / r.pick.cost:.0%} less" if cheaper else "")
+            + ", but the predicted margin is smaller than the known error:",
             "",
             *(f"- {e.name}: {_line(e)}" for e in near[:3]),
             "",

@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass
 import numpy as np
 
 from . import _native as nv
-from .options import Built, Option
+from .options import Built, Option, memory_at
 from .problem import Problem
 
 
@@ -36,6 +36,7 @@ class Point:
     qps: float
     build_s: float
     build_cpu_s: float
+    distances: np.ndarray | None = None  # computations each query needed (HNSW only)
     recall_high: float = 0.0  # best case for a prediction; the recall itself when measured
 
     def __post_init__(self):
@@ -156,14 +157,25 @@ def measure_option(
         mean_ms, p95_ms, qps = (
             time_queries(built, problem, effort, settings) if timing else (math.nan,) * 3
         )
+        work = None
+        if timing and option.family in ("hnswlib", "faiss_hnsw"):
+            work = built.count_distances(problem.queries, problem.k, effort, problem.filter_of)
         se = float(recall.std() / math.sqrt(len(recall)))
         points.append(
             Point(
                 problem.rows, effort, float(recall.mean()), se,
-                mean_ms, p95_ms, qps, build_s, build_cpu_s,
+                mean_ms, p95_ms, qps, build_s, build_cpu_s, work,
             )
         )  # fmt: skip
     return points
+
+
+def random_read_ns(option: Option, rows: int, problem: Problem, settings: Settings) -> float:
+    """What one distance costs, without bookkeeping, in a graph of `rows` rows (up to probe_mb)."""
+    row_bytes = memory_at(option, rows, problem.dim, problem.kernel_metric) // rows
+    rows = max(1, min(rows, settings.probe_mb * 1_000_000 // row_bytes))
+    visits = max(2_000, min(50_000, 25_000_000 // problem.dim // 8))
+    return nv.random_read_ns(rows, row_bytes, problem.dim, visits, settings.seed)
 
 
 def probe_scan(option: Option, sample: Problem, total: int, row_bytes: int, settings: Settings):
