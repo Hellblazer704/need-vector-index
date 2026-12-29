@@ -161,8 +161,8 @@ data is not included here.
 - FAISS takes one filter per call, so its throughput suffers when every query has its own filter.
 - Vectors are held in memory. Disk-based indexes, product quantisation and GPUs are not covered.
 - hnswlib memory includes an estimated 40 bytes per row for its label map.
-- The AVX-512 kernels compile but have not been run yet: the development machine lacks AVX-512.
-  On ARM, the portable kernels are used.
+- The AVX-512 kernels pass the same tests as the others on CI machines that have AVX-512, but their
+  speed has not been measured: the development machine lacks it. On ARM, the portable kernels are used.
 
 ## Related work
 
