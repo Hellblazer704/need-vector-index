@@ -1,0 +1,32 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "pybind11>=2.13"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "need-vector-index"
+version = "0.1.0"
+description = "Find out whether your embeddings need a vector index, and the cheapest option that meets your targets"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "third_party/hnswlib/LICENSE"]
+authors = [{ name = "Srisailesh" }]
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24"]
+
+[project.optional-dependencies]
+faiss = ["faiss-cpu>=1.8"]
+test = ["pytest>=8", "ruff"]
+
+[project.scripts]
+need-vector-index = "need_vector_index.cli:main"
+
+[tool.scikit-build]
+minimum-version = "0.10"
+wheel.packages = ["src/need_vector_index"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["third_party"]
