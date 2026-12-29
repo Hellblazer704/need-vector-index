@@ -96,7 +96,9 @@ def test_quantised_scans_do_not_depend_on_isa(data, metric):
 def test_int8_scan_recall(data, metric):
     base, queries = data
     got = nv.ScanIndex(base, metric, "i8").search(queries, 10)
-    hits = [len(set(r) & set(exact(base, q, 10, metric))) for r, q in zip(got, queries, strict=True)]
+    hits = [
+        len(set(r) & set(exact(base, q, 10, metric))) for r, q in zip(got, queries, strict=True)
+    ]
     assert np.mean(hits) / 10 > 0.95
 
 
@@ -133,7 +135,9 @@ def test_hnsw_recall_and_threads(data, metric):
     index = nv.HnswIndex(base, metric, M=16, ef_construction=200, threads=2)
     one, many = index.search(queries, 10, 200), index.search(queries, 10, 200, threads=4)
     np.testing.assert_array_equal(one, many)
-    hits = [len(set(r) & set(exact(base, q, 10, metric))) for r, q in zip(one, queries, strict=True)]
+    hits = [
+        len(set(r) & set(exact(base, q, 10, metric))) for r, q in zip(one, queries, strict=True)
+    ]
     assert np.mean(hits) / 10 > 0.9
 
 
