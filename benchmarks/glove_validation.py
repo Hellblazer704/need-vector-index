@@ -23,34 +23,21 @@ CASES = {
 }
 
 
-def load(path, rows, queries):
+def load(path, rows, queries, offset=0):
     with h5py.File(path, "r") as f:
-        block = f["train"][: rows + queries]
+        block = f["train"][offset : offset + rows + queries]
     if not np.abs(block).sum(axis=1).all():
         raise SystemExit("the file holds fewer rows than asked for; download more of it")
     return block[:rows], block[rows:]
 
 
-if __name__ == "__main__":
-    a = argparse.ArgumentParser()
-    a.add_argument("data", type=Path)
-    a.add_argument("--rows", type=int, default=300_000)
-    a.add_argument("--queries", type=int, default=300)
-    a.add_argument("--filter-share", type=float, help="each query may see this share of the rows")
-    a.add_argument("--out", type=Path, default=Path("runs"))
-    a = a.parse_args()
-    base, queries = load(a.data, a.rows, a.queries)
-    masks = which = None
-    if a.filter_share:  # GloVe has no metadata, so the filters are random
-        masks = np.random.default_rng(3).random((4, a.rows)) < a.filter_share
-        which = np.arange(a.queries) % 4
+def run(problem, tag, out):
+    """Measure once, judge every case, and write one report per case."""
     start = time.perf_counter()
     note = lambda s: print(f"{time.perf_counter() - start:6.0f} s  {s}", flush=True)  # noqa: E731
-    problem = Problem(base, queries, 10, "cosine", masks, which)
     results = validate_many(problem, list(CASES.values()), progress=note)
-    tag = f"glove-{a.rows}" + (f"-filter{a.filter_share:g}" if a.filter_share else "")
     for name, v in zip(CASES, results, strict=True):
-        stem = a.out / f"{tag}-{name}"
+        stem = out / f"{tag}-{name}"
         Path(f"{stem}.md").write_text(validation_text(v), encoding="utf-8", newline="\n")
         Path(f"{stem}.json").write_text(json.dumps(v.as_dict(), indent=1), newline="\n")
         rec = v.recommendation
@@ -58,3 +45,22 @@ if __name__ == "__main__":
             f"{name}: said {rec.verdict}, truth {v.true_verdict}, {v.outcome}, regret={v.regret}, "
             f"pick={rec.pick and rec.pick.name}, best={v.true_best and v.true_best.name}"
         )
+
+
+if __name__ == "__main__":
+    a = argparse.ArgumentParser()
+    a.add_argument("data", type=Path)
+    a.add_argument("--rows", type=int, default=300_000)
+    a.add_argument("--queries", type=int, default=300)
+    a.add_argument("--offset", type=int, default=0, help="skip this many rows")
+    a.add_argument("--filter-share", type=float, help="each query may see this share of the rows")
+    a.add_argument("--out", type=Path, default=Path("runs"))
+    a = a.parse_args()
+    base, queries = load(a.data, a.rows, a.queries, a.offset)
+    masks = which = None
+    if a.filter_share:  # GloVe has no metadata, so the filters are random
+        masks = np.random.default_rng(3).random((4, a.rows)) < a.filter_share
+        which = np.arange(a.queries) % 4
+    tag = f"glove-{a.rows}" + (f"-from{a.offset}" if a.offset else "")
+    tag += f"-filter{a.filter_share:g}" if a.filter_share else ""
+    run(Problem(base, queries, 10, "cosine", masks, which), tag, a.out)
