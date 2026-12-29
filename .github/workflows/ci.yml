@@ -1,0 +1,29 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.10", "3.13"]
+        extras: ["test,faiss"]
+        include:
+          - { os: ubuntu-latest, python: "3.13", extras: "test" }  # FAISS is optional
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install ".[${{ matrix.extras }}]"
+      - run: ruff check . && ruff format --check .
+        shell: bash
+      # Shows which instruction sets this runner can test; AVX-512 depends on the machine.
+      - run: need-vector-index info
+      - run: pytest -v
