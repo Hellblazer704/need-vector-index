@@ -189,7 +189,8 @@ def extend_graph_speed(
     `share` is the part of the rows each query's filter allows, for an index that keeps walking
     until it has found enough of them. With a selective filter that can take most of a sample, and
     a larger graph gives it more to visit. Those queries grow in step with the data, up to the count
-    at which they would have found enough. They make up the slow tail, so counts are extended one by one.
+    at which they would have found enough. They make up the slow tail, so counts are extended one by
+    one.
     """
     last = series[-1]
     now = last.distances
