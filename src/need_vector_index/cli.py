@@ -110,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise InputError("--fraction must be between 0 and 1")
             result = validate(problem, targets, fraction=a.fraction, **common)
             text = validation_text(result)
-            good = result.outcome in ("best", "costlier", "agreed_impossible")
+            good = result.outcome in ("best", "costlier", "undecided", "agreed_impossible")
         print(text)
         if a.report:
             a.report.write_text(text, encoding="utf-8")

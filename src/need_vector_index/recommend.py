@@ -19,6 +19,7 @@ from .measure import (
     probe_scan,
     recall_per_query,
     time_queries,
+    timing_noise,
 )
 from .options import Option, default_options, ivf_lists, memory_at
 from .problem import CostModel, InputError, Problem, Targets
@@ -44,7 +45,9 @@ class Estimate:
     build_cpu_s: float
     memory_mb: float
     cost: float
+    recall_high: float
     failures: list[str] = field(default_factory=list)
+    borderline: bool = False  # not a clear pass, but within the known error of passing
 
     @property
     def ok(self) -> bool:
@@ -53,7 +56,10 @@ class Estimate:
 
 @dataclass(frozen=True)
 class Margins:
-    """How far a prediction must clear a target. Zero when judging real full-size measurements."""
+    """How far a prediction must clear a target. Zero when judging real full-size measurements.
+
+    forecast() measures how much timings wander on this machine, and raises `speed` to match.
+    """
 
     recall_se: float = 1.0
     speed: float = 0.10
@@ -64,7 +70,7 @@ NO_MARGINS = Margins(0.0, 0.0)
 
 @dataclass
 class Recommendation:
-    verdict: str  # not_needed | not_needed_but_cheaper | needed | impossible
+    verdict: str  # not_needed | not_needed_but_cheaper | needed | too_close | impossible
     pick: Estimate | None
     best_without_index: Estimate | None
     estimates: list[Estimate]
@@ -74,8 +80,10 @@ class Recommendation:
 
     @property
     def need_index(self) -> bool | None:
-        """None when nothing tested meets the targets."""
-        return None if self.verdict == "impossible" else self.verdict == "needed"
+        """None when nothing tested meets the targets, or when it is too close to call."""
+        if self.verdict in ("impossible", "too_close"):
+            return None
+        return self.verdict == "needed"
 
     def as_dict(self) -> dict:
         return {**asdict(self), "need_index": self.need_index}
@@ -125,6 +133,25 @@ def scaled_recall(option, sample: Problem, total: int, settings: Settings) -> li
         ids = built.search(small.queries, small.k, factor, small.filter_of, settings.threads)
         out.append(float(recall_per_query(small, truth, ids).mean()))
     return out
+
+
+def extend_graph_recall(rows, recalls, total: int, trials: int) -> tuple[float, float, float]:
+    """(low, expected, high) recall of an HNSW graph at `total` rows.
+
+    On a small sample the candidate pool (ef) covers a good share of the graph, so recall drops fast
+    as rows are added. The drop then slows down. Carrying on at the latest rate is therefore a lower
+    bound in practice and no further drop is an upper one. Half the rate was the best of the rules
+    tried on development data; it is a rule of thumb, not a law.
+    """
+    miss = ((1 - np.asarray(recalls[-2:])) * trials + 0.5) / (trials + 1)
+    z = np.log(miss / (1 - miss))
+    last = float(recalls[-1])
+    if len(rows) < 2:
+        return last, last, last
+    rate = np.clip((z[1] - z[0]) / math.log(rows[-1] / rows[-2]), 0.0, 1.0)
+    grow = math.log(total / rows[-1])
+    low, expected = (min(last, 1 / (1 + math.exp(z[1] + part * rate * grow))) for part in (1, 0.5))
+    return low, expected, last
 
 
 @dataclass
@@ -186,18 +213,31 @@ def forecast_ivf(option, sample: Problem, total: int, settings: Settings, timing
     return out
 
 
-def judge(e: Estimate, targets: Targets, margins: Margins) -> list[str]:
+def judge(e: Estimate, targets: Targets, margins: Margins, hopeful: bool = False) -> list[str]:
+    """Reasons an option does not clearly pass. With hopeful, reasons it cannot pass even so."""
+    recall = e.recall_high if hopeful else e.recall - margins.recall_se * e.recall_se
+    speed = 1 / (1 + margins.speed) if hopeful else 1 + margins.speed
     out = []
-    recall = e.recall - margins.recall_se * e.recall_se
     if recall < targets.recall:
-        out.append(f"recall {e.recall:.3f} is below {targets.recall:g}")
-    if targets.p95_ms is not None and e.p95_ms * (1 + margins.speed) > targets.p95_ms:
-        out.append(f"p95 {e.p95_ms:.3g} ms is over {targets.p95_ms:g} ms")
-    if targets.qps is not None and e.qps < targets.qps * (1 + margins.speed):
-        out.append(f"{e.qps:.3g} queries/s is under {targets.qps:g}")
+        out.append(
+            f"recall {e.recall:.3f} is {_side(e.recall < targets.recall)} {targets.recall:g}"
+        )
+    if targets.p95_ms is not None and e.p95_ms * speed > targets.p95_ms:
+        out.append(
+            f"p95 {e.p95_ms:.3g} ms is {_side(e.p95_ms > targets.p95_ms, 'over')} "
+            f"{targets.p95_ms:g} ms"
+        )
+    if targets.qps is not None and e.qps < targets.qps * speed:
+        out.append(
+            f"{e.qps:.3g} queries/s is {_side(e.qps < targets.qps, 'under')} {targets.qps:g}"
+        )
     if targets.memory_mb is not None and e.memory_mb > targets.memory_mb:
         out.append(f"{e.memory_mb:.3g} MB is over {targets.memory_mb:g} MB")
     return out
+
+
+def _side(misses: bool, word: str = "below") -> str:
+    return word if misses else "too close to"
 
 
 def cheapest(estimates: list[Estimate], tie: float = 0.05) -> Estimate | None:
@@ -225,18 +265,21 @@ def make_estimate(option, point, memory, targets, cost, margins) -> Estimate:
         build_cpu_s=point.build_cpu_s,
         memory_mb=memory / 1e6,
         cost=cost.cost(point.mean_ms, point.build_cpu_s, memory, targets),
+        recall_high=point.recall_high,
     )
     e.failures = judge(e, targets, margins)
+    e.borderline = bool(e.failures) and not judge(e, targets, margins, hopeful=True)
     return e
 
 
 def decide(estimates: list[Estimate]) -> tuple[str, Estimate | None, Estimate | None]:
     pick = cheapest(estimates)
     plain = cheapest([e for e in estimates if not e.is_index])
-    if pick is None:
-        return "impossible", None, None
     if plain is None:
-        return "needed", pick, None
+        # Whether an index is needed turns on the scans. With no pick, any near miss leaves it open.
+        if any(e.borderline and (pick is None or not e.is_index) for e in estimates):
+            return "too_close", pick, None
+        return ("impossible" if pick is None else "needed"), pick, None
     return ("not_needed_but_cheaper" if pick.is_index else "not_needed"), pick, plain
 
 
@@ -247,6 +290,8 @@ def _predict(option, samples: list[list[Point]], total, sample, settings, timing
         return samples[-1]
     trials = len(sample.queries) * sample.k
     scan, ivf = option.family == "scan", option.family == "faiss_ivf"
+    # One tail ratio per option: a p95 extrapolated on its own is mostly noise.
+    tail = float(np.median([p.p95_ms / p.mean_ms for points in samples for p in points]))
     if scan and timing:
         row_bytes = max(1, memory_at(option, total, sample.dim, sample.kernel_metric) // total)
         timed_rows, timed, build_s, cpu_s = probe_scan(option, sample, total, row_bytes, settings)
@@ -257,8 +302,12 @@ def _predict(option, samples: list[list[Point]], total, sample, settings, timing
     for i, effort in enumerate(option.efforts):
         series = [points[i] for points in samples]
         recalls, last = [p.recall for p in series], series[-1]
+        high = 0.0
         if forecast:
             recall, doubt = forecast.recall[i], forecast.doubt[i]
+        elif not scan:
+            low, recall, high = extend_graph_recall(rows, recalls, total, trials)
+            doubt = (recall - low) / 2
         else:
             recall = extend_recall(rows, recalls, total, trials)
             # How far the same extrapolation overshoots a size that was measured.
@@ -282,9 +331,12 @@ def _predict(option, samples: list[list[Point]], total, sample, settings, timing
             if ivf:
                 speed = (*forecast.speed[i], *built)
             else:
-                qps = 1 / power_law(rows, [1 / p.qps for p in series], total, 0.0, 1.0)
-                speed = (ahead("mean_ms", 0.0, 1.0), ahead("p95_ms", 0.0, 1.0), qps, *built)
-        out.append(Point(total, effort, recall, math.hypot(last.recall_se, doubt), *speed))
+                # The smallest sample is left out for the same reason as in extend_graph_recall.
+                mean = power_law(rows[-2:], [p.mean_ms for p in series[-2:]], total, 0.0, 0.5)
+                qps = last.qps * last.mean_ms / mean
+                speed = (mean, mean * tail, qps, *built)
+        se = math.hypot(last.recall_se, doubt)
+        out.append(Point(total, effort, recall, se, *speed, max(high, recall + last.recall_se)))
     return out
 
 
@@ -315,6 +367,7 @@ class Forecast:
     context: dict
 
     def judge(self, targets: Targets, cost: CostModel, margins: Margins) -> Recommendation:
+        margins = replace(margins, speed=max(margins.speed, self.context["timing_noise"] - 1))
         estimates = [
             make_estimate(option, point, memory, targets, cost, margins)
             for option, memory, point in self.points
@@ -374,6 +427,7 @@ def forecast(
                 "so their recall is judged on fewer results."
             )
     points = []
+    noise = [timing_noise(settings.noise_rounds)]
     for option in live:
         progress(option.label)
         # A scan's speed at full size comes from probe_scan, so samples only need its recall.
@@ -385,6 +439,7 @@ def forecast(
         memory = memory_at(option, total, problem.dim, problem.kernel_metric)
         for point in _predict(option, samples, total, subsets[-1], settings):
             points.append((option, memory, point))
+    noise.append(timing_noise(settings.noise_rounds))
     context = {
         "rows": total,
         "measured_rows": sizes,
@@ -394,6 +449,7 @@ def forecast(
         "k": problem.k,
         "metric": problem.metric,
         "filtered_queries": 0 if problem.filter_of is None else int((problem.filter_of >= 0).sum()),
+        "timing_noise": max(noise),
         "machine": describe_machine(settings),
     }
     return Forecast(points, skipped, warnings, context)

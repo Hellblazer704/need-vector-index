@@ -19,7 +19,7 @@ from need_vector_index import (
 )
 from need_vector_index.cli import main
 
-FAST = Settings(threads=2, repeats=1, min_qps_seconds=0.01, probe_mb=16)
+FAST = Settings(threads=2, repeats=1, min_qps_seconds=0.01, probe_mb=16, noise_rounds=2)
 # Two scans, one graph: enough to walk every path.
 FEW = [o for o in default_options(False) if o.label in
        ("exact float32 scan", "binary scan + int8 rerank", "hnswlib HNSW M=16")]  # fmt: skip

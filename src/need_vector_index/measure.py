@@ -19,6 +19,7 @@ class Settings:
     repeats: int = 3  # latency passes; each query keeps its median
     min_qps_seconds: float = 0.2
     probe_mb: int = 256  # how much data the scan-speed probe may allocate
+    noise_rounds: int = 16  # how long to watch how much timings wander
     seed: int = 0
 
 
@@ -35,6 +36,10 @@ class Point:
     qps: float
     build_s: float
     build_cpu_s: float
+    recall_high: float = 0.0  # best case for a prediction; the recall itself when measured
+
+    def __post_init__(self):
+        self.recall_high = max(self.recall_high, self.recall)
 
     def as_dict(self):
         return asdict(self)
@@ -99,6 +104,29 @@ def time_queries(built: Built, problem: Problem, effort: int, settings: Settings
         if elapsed >= settings.min_qps_seconds:
             break
     return float(ms.mean()), float(np.percentile(ms, 95)), done / elapsed
+
+
+def timing_noise(rounds: int, calls: int = 100) -> float:
+    """How much this machine's timings wander: 1.25 means about 25% either way.
+
+    Times the same scan again and again. Laptops with fast and slow cores, and busy machines, can
+    disagree with themselves by more than any prediction error, and no model can remove that.
+    """
+    rng = np.random.default_rng(0)
+    base = rng.normal(size=(20_000, 128)).astype(np.float32)
+    query = rng.normal(size=(1, 128)).astype(np.float32)
+    index = nv.ScanIndex(base, "ip", "i8")
+    p95 = []
+    for _ in range(rounds):
+        ns = np.empty(calls)
+        for i in range(calls):
+            start = time.perf_counter_ns()
+            index.search(query, 10)
+            ns[i] = time.perf_counter_ns() - start
+        p95.append(np.percentile(ns, 95))
+        time.sleep(0.05)  # let the scheduler move us, as it will between options
+    low, high = np.percentile(p95, [10, 90])
+    return float(np.clip(math.sqrt(high / low), 1.0, 2.0))
 
 
 def build(option: Option, problem: Problem, settings: Settings) -> tuple[Built, float, float]:

@@ -22,8 +22,9 @@ from .recommend import (
 
 @dataclass
 class Validation:
-    outcome: str  # best | costlier | pick_misses_targets | missed_a_fit | agreed_impossible
-    verdict_correct: bool
+    # best | costlier | pick_misses_targets | missed_a_fit | undecided | agreed_impossible
+    outcome: str
+    verdict_correct: bool | None  # None when the recommendation was "too close to call"
     regret: float | None  # extra cost of the pick over the true best, as a fraction
     pick_at_full_size: Estimate | None
     true_best: Estimate | None
@@ -100,7 +101,10 @@ def _compare(predicted: Forecast, actual, targets: Targets, cost: CostModel) -> 
         pick = next(e for e in measured if e.name == rec.pick.name)
     regret = None
     if pick is None:
-        outcome = "agreed_impossible" if best is None else "missed_a_fit"
+        if rec.verdict == "too_close":
+            outcome = "undecided"
+        else:
+            outcome = "agreed_impossible" if best is None else "missed_a_fit"
     elif not pick.ok:
         outcome = "pick_misses_targets"
     else:
@@ -108,4 +112,6 @@ def _compare(predicted: Forecast, actual, targets: Targets, cost: CostModel) -> 
         outcome = "best" if pick is best else "costlier"
     need = {"needed": True, "impossible": None}
     correct = need.get(rec.verdict, False) == need.get(true_verdict, False)
+    if rec.verdict == "too_close":
+        correct = None
     return Validation(outcome, correct, regret, pick, best, true_verdict, rec, measured)

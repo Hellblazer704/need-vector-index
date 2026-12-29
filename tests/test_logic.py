@@ -17,6 +17,7 @@ from need_vector_index.recommend import (
     Margins,
     cheapest,
     decide,
+    extend_graph_recall,
     extend_recall,
     forecast_ivf,
     judge,
@@ -30,6 +31,7 @@ def est(name="x", index=False, cost=1.0, complexity=0, failures=(), **kw):
         recall=1.0, recall_se=0.0, mean_ms=1.0, p95_ms=1.0, qps=100.0,
         build_s=0.0, build_cpu_s=0.0, memory_mb=10.0,
     ) | kw  # fmt: skip
+    fields.setdefault("recall_high", fields["recall"])
     return Estimate(
         name=name, family="f", is_index=index, complexity=complexity, effort=1, cost=cost,
         failures=list(failures), **fields,
@@ -70,6 +72,38 @@ def test_cost_counts_load_rebuilds_and_memory():
     c = CostModel(gb_per_core=4, rebuilds_per_day=2, load_qps=100)
     assert c.cost(5.0, 43200, 8e9, Targets()) == pytest.approx(0.5 + 1.0 + 2.0)
     assert CostModel(rebuilds_per_day=0).cost(1000, 1, 0, Targets(qps=3)) == pytest.approx(3)
+
+
+def test_too_close_to_call():
+    near = est("scan", failures=["p95"], borderline=True)
+    graph = est("graph", True)
+    assert decide([near, graph])[0] == "too_close"
+    assert decide([near, graph])[1] is graph  # still offers the option that clearly passes
+    assert decide([near])[:2] == ("too_close", None)
+    # A clear scan settles it, and a borderline index does not matter once another one passes.
+    assert decide([near, est("other scan"), graph])[0] == "not_needed"
+    far = est("scan", failures=["p95"])
+    assert decide([far, graph, est("g2", True, failures=["p95"], borderline=True)])[0] == "needed"
+    assert decide([far, est("g2", True, failures=["p95"], borderline=True)])[0] == "too_close"
+
+
+def test_hopeful_judging_uses_the_error_the_other_way():
+    t, m = Targets(recall=0.9, p95_ms=1), Margins(speed=0.3)
+    # The published case: predicted 1.21 ms, measured 0.80 ms, target 1 ms.
+    assert judge(est(p95_ms=1.21), t, m) and not judge(est(p95_ms=1.21), t, m, hopeful=True)
+    assert judge(est(p95_ms=1.4), t, m, hopeful=True)
+    low = est(recall=0.85, recall_high=0.92)
+    assert judge(low, t, m) and not judge(low, t, m, hopeful=True)
+
+
+def test_graph_recall_range():
+    rows = [2000, 4000, 8000]
+    low, mid, high = extend_graph_recall(rows, [0.99, 0.96, 0.93], 80000, 4000)
+    assert low < mid < high == 0.93
+    assert extend_graph_recall(rows, [1, 1, 1], 80000, 4000)[1] > 0.999
+    assert extend_graph_recall(rows, [0.9, 0.91, 0.92], 80000, 4000)[1] == pytest.approx(
+        0.92, abs=1e-3
+    )
 
 
 def test_power_law_extends_and_clamps():

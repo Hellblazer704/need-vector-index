@@ -11,6 +11,7 @@ _HEADLINE = {
     "not_needed": "No, you do not need a vector index.",
     "not_needed_but_cheaper": "No, you do not need a vector index, but one would be cheaper.",
     "needed": "Yes, you need a vector index for these targets.",
+    "too_close": "Too close to call.",
     "impossible": "Nothing tested meets all of these targets.",
 }
 _OUTCOME = {
@@ -18,6 +19,7 @@ _OUTCOME = {
     "costlier": "The sample-based pick met the targets, but was not the cheapest option.",
     "pick_misses_targets": "MISS: the sample-based pick fails the targets at full size.",
     "missed_a_fit": "MISS: the sample said nothing fits, but an option does at full size.",
+    "undecided": "The sample was too close to call, and nothing clearly fitted.",
     "agreed_impossible": "The sample and the full run agree that nothing tested fits.",
 }
 
@@ -41,10 +43,11 @@ def _table(estimates: list[Estimate]) -> list[str]:
         "|---|---|---:|---:|---:|---:|---:|---:|---|",
     ]
     for e in sorted(estimates, key=lambda e: (not e.ok, e.cost)):
+        answer = "yes" if e.ok else ("maybe: " if e.borderline else "no: ") + "; ".join(e.failures)
         out.append(
             f"| {e.name} | {'yes' if e.is_index else 'no'} | {e.recall:.3f} | {_num(e.p95_ms)} "
             f"| {_num(e.qps)} | {_num(e.memory_mb)} | {_num(e.build_s)} | {e.cost:.4g} "
-            f"| {'yes' if e.ok else 'no: ' + '; '.join(e.failures)} |"
+            f"| {answer} |"
         )
     return out
 
@@ -67,6 +70,7 @@ def _conditions(c: dict) -> list[str]:
         f"- Targets: {', '.join(goals)}",
         f"- Machine: {m['cpu']}, {m['system']}, {m['instruction_set']} kernels, "
         f"Python {m['python']}, NumPy {m['numpy']}",
+        f"- Timing noise on this machine: about {c['timing_noise'] - 1:.0%} either way",
         f"- Latency: one query at a time on one thread, called from Python. "
         f"Throughput: {m['threads']} threads",
         f"- Cost: CPU cores busy at {load:g} queries/s with {cost['rebuilds_per_day']:g} rebuilds "
@@ -78,6 +82,17 @@ def recommendation_text(r: Recommendation) -> str:
     out = [f"# {_HEADLINE[r.verdict]}", ""]
     if r.pick:
         out += [f"**Use: {r.pick.name}**", "", _line(r.pick), ""]
+    if r.verdict == "too_close":
+        near = [e for e in r.estimates if e.borderline and (r.pick is None or not e.is_index)]
+        near.sort(key=lambda e: e.cost)
+        out += [
+            "These may meet the targets, but the predicted margin is smaller than the known error:",
+            "",
+            *(f"- {e.name}: {_line(e)}" for e in near[:3]),
+            "",
+            "Measure more rows (`--sample-rows`) or run `validate` to settle it.",
+            "",
+        ]
     if r.verdict == "not_needed_but_cheaper":
         ratio = r.best_without_index.cost / r.pick.cost
         out += [
@@ -101,7 +116,7 @@ def recommendation_text(r: Recommendation) -> str:
 def validation_text(v: Validation) -> str:
     rec = v.recommendation
     out = [f"# {_OUTCOME[v.outcome]}", ""]
-    verdict = "right" if v.verdict_correct else "WRONG"
+    verdict = {True: "right", False: "WRONG", None: "too close to call"}[v.verdict_correct]
     out += [f"- Index needed? The sample's answer was {verdict} ({rec.verdict} / {v.true_verdict})"]
     if rec.pick:
         out += [
