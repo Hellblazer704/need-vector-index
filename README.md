@@ -9,8 +9,22 @@ vectors, queries and filters, on your machine, and names the cheapest one that m
 It compares exact float32, int8 and binary scans (no index) with HNSW (hnswlib, FAISS) and IVF
 (FAISS), and it can check its own advice against a full-size run.
 
-> Early version (0.1.0), checked on two real datasets (GloVe word vectors, up to 300,000 rows, and
-> 38,000 text embeddings) and small synthetic ones. See [the results](#does-the-advice-hold-up) and [Limits](#limits).
+**Example:** for 500,000 image vectors and a 1 ms limit it said yes, and named the HNSW setting that
+turned out to be the cheapest. For 120,000 text embeddings with filters and the same limit it said no:
+a scan over binary codes took 0.75 ms, where the HNSW graphs it tried were slower or missed the recall
+target. Early version (0.1.0): see [the results](#does-the-advice-hold-up), misses included, and
+[the limits](#limits).
+
+```mermaid
+flowchart LR
+  A[Your vectors, queries, filters] --> B[Measure every option on growing samples]
+  B --> C[Predict recall, speed and memory at full size]
+  C --> D[Judge against your targets and a cost model]
+  D --> E[Index needed? Cheapest option]
+  E -. validate .-> F[Run every option at full size and compare]
+```
+
+The scans are C++17 with SIMD, the rest is Python and NumPy, joined by pybind11.
 
 ## Install
 
@@ -72,8 +86,9 @@ For a quick tour on made-up data, run `python examples/demo.py`.
 4. **Predict the full size.**
    - Scan speed is timed on the sample repeated to full size (up to 256 MB, then scaled), because a
      small sample fits in the CPU cache and looks too fast.
-   - HNSW latency, and build time for every index, follow a power law fitted to the three sample
-     sizes.
+   - HNSW latency is distances computed times the cost of one. The count comes from the samples, the
+     cost from random reads in memory of the full size, because a large graph falls out of the cache.
+   - Build time follows a power law fitted to the three sample sizes.
    - IVF is sampled with as many lists as the full index will have. Its centroids are trained on one
      half of the sample and searched over the other, and it must still pass with half the probes.
    - Recall is assumed to fall as the data grows. For scans with rerank, k and the candidate budget
@@ -93,141 +108,76 @@ The scans and hnswlib share the same distance kernels, picked at run time for th
 
 Each check recommends from a 10% sample, then measures all 29 settings at full size and compares.
 
-### Real vectors
-
-[GloVe](https://nlp.stanford.edu/projects/glove/) word vectors, 100 dimensions, cosine, recall@10,
-300 held-out queries. The targets were committed before any full-size GloVe result was seen:
-
-- **relaxed**: recall 0.95, p95 50 ms, 1 query/s of load
-- **tight**: recall 0.90, p95 1 ms, 100 queries/s of load
-- **throughput**: recall 0.90, 5,000 queries/s possible on 4 threads, 1,000 queries/s of load
-
-| Rows | Case | Index needed? Said / truth | Pick from the sample | Pick at full size |
-|---|---|---|---|---|
-| 300,000 | relaxed | no / no | int8 scan | cheapest |
-| 300,000 | tight | **yes / yes** | HNSW M=32, ef=128 | meets targets, costs 10% more than the best |
-| 300,000 | throughput | **yes / yes** | HNSW M=32, ef=128 | meets targets, costs 3% more |
-| 300,000, filters matching 1% | relaxed | no / no | int8 scan | cheapest |
-| 300,000, filters matching 1% | tight | no / no | int8 scan | cheapest |
-| 300,000, filters matching 1% | throughput | no / no | int8 scan | cheapest |
-| 100,000 (browser open) | relaxed | no / no | int8 scan | cheapest |
-| 100,000 (browser open) | tight | **yes / no (wrong)** | HNSW M=32, ef=128 | meets targets, costs 77% more |
-| 100,000 (browser open) | throughput | no / no | HNSW M=32, ef=128 | meets targets, costs 93% more |
-
-All nine picks met their targets, five were the cheapest option, and "is an index needed?" was right
-eight times out of nine. The three cases in each group share one set of measurements, so this is
-three independent runs, not nine.
-
-- **The wrong answer.** At 100,000 rows the int8 scan was predicted at a p95 of 1.21 ms and measured
-  at 0.80 ms, so it would have met the 1 ms target without an index.
-- **The costly picks.** The cheapest option there, HNSW M=16 with ef=128, reached a recall of 0.906
-  against a target of 0.90. Its prediction was too close to call, so the tool chose a safer one.
-- **Filters change the answer.** With 1% filters the int8 scan took 0.09 ms (p95) at 300,000 rows,
-  against 2.2 ms without them.
-- **Predictions are rough.** Single p95 predictions ranged from 0.31 to 3.7 times the measured value.
-  Recall was predicted at most 0.034 too high, but up to 0.32 too low (IVF with filters).
-
-**Changed since these runs.** The costly picks came from predicting HNSW recall too low (0.80 against
-0.91 measured), because recall falls fast on small samples and then levels off. Much of the timing
-error came from the laptop itself: the same scan averaged 0.46 to 0.80 ms depending on which cores
-Windows used. The tool now predicts HNSW recall differently, measures that timing spread, and can
-answer "too close to call". The next section repeats the timing runs with these changes.
-
-### Repeat with the changes (commit 2a8795e)
-
-Same targets and laptop, 10% samples. The text embeddings and the second GloVe set were not used to
-develop the changes. "Truth" is what the full-size run showed.
+Real data that was not used to develop the current version, with the targets fixed before the runs. Each has three cases: **relaxed** (p95 50 ms), **tight** (p95 1 ms, 100 queries/s) and
+**throughput** (5,000 queries/s).
 
 | Data | Case | Index needed? Said / truth | Pick from the sample | Pick at full size |
 |---|---|---|---|---|
-| DBpedia text, 38,000 x 1,536 | relaxed | no / no | int8 scan | meets targets, costs 24% more than the best |
-| | tight | too close / yes | none | HNSW would have met the targets |
-| | throughput | too close / yes | none | HNSW would have met the targets |
-| DBpedia text, real filters | relaxed | no / no | binary scan + float32 rerank | meets targets, costs 3.4 times the best |
-| | tight | too close / yes | none | HNSW would have met the targets |
-| | throughput | too close / no | none | a binary scan would have met the targets |
-| GloVe, 100,000 unused rows | relaxed | no / no | int8 scan | cheapest |
-| | tight | no / no | HNSW M=16, ef=256 | meets targets, costs 62% more |
-| | throughput | too close / no | HNSW M=16, ef=256 | meets targets, costs 86% more |
-| GloVe, 300,000 rows (used in development) | relaxed | no / no | int8 scan | cheapest |
-| | tight | too close / yes | none | HNSW would have met the targets |
-| | throughput | too close / yes | none | HNSW would have met the targets |
+| SIFT images, 500,000 x 128 | relaxed | no / no | int8 scan | cheapest |
+| | tight | **yes / yes** | FAISS HNSW M=16, ef=32 | cheapest |
+| | throughput | **yes / yes** | FAISS HNSW M=16, ef=32 | cheapest |
+| Wikipedia text, 120,000 x 768 | relaxed | no / no | binary scan + int8 rerank | cheapest |
+| | tight | no / no | HNSW M=16, ef=32 (cheaper than a scan) | cheapest |
+| | throughput | no / no | HNSW M=16, ef=32 (cheaper than a scan) | cheapest |
+| Wikipedia text, real filters | relaxed | no / no | int8 scan | costs 4% more than the best |
+| | tight | no / no | binary scan + int8 rerank | costs 13% more |
+| | throughput | no / no | binary scan + int8 rerank | costs 19% more |
+| DBpedia text, 38,000 x 1,536 | relaxed | no / no | int8 scan | **misses**: recall 0.948, target 0.95 |
+| | tight | no / no | binary scan + int8 rerank | costs 22% more |
+| | throughput | no / no | binary scan + float32 rerank | costs 32% more |
+| DBpedia text, real filters | relaxed | no / no | int8 scan | **misses**: recall 0.945, target 0.95 |
+| | tight | no / no | binary scan + int8 rerank | costs 26% more |
+| | throughput | no / no | binary scan + float32 rerank | costs 15% more |
 
-**The changes made the tool more careful, not better at finding the cheapest option.**
+- **"Do you need an index?" was right 15 times out of 15.** Always answering "no" would score 13 on
+  the same cases, so the two real "yes" cases are what this rests on. An earlier version got one of
+  nine wrong.
+- **13 of 15 picks met their targets, and six were the cheapest option.** The two misses fell short on
+  recall by 0.002 and 0.005. A target close to what an option can just reach is where to be careful.
+- **HNSW speed without filters** was predicted at 0.71 to 1.23 times the measured p95 (45 settings).
+  Scans were at 0.48 to 1.30 times.
+- **HNSW speed with filters is still rough**: 0.60 to 6 times, mostly too slow.
+- The three cases of a group share one set of measurements: these are five independent runs, not 15.
 
-- It was never wrong about needing an index, but it only answered 5 times out of 12. The other 7 were
-  "too close to call". It made six picks: all met their targets, and two were the cheapest.
-- In 5 of those 7, no scan came near the targets. Only the indexes were in doubt, so "you need an index,
-  but which one is unclear" would have been the useful answer.
-- The timing spread measured during these runs was 14% to 76%. A wide spread makes more options too
-  close to call.
-- Scan speed was predicted well: p95 was 0.68 to 1.26 times the measured value. HNSW was not: 0.35 to
-  2.2 times, leaving out the filtered run.
-- HNSW recall on GloVe is now predicted up to 0.061 too high, where the old rule was mostly too low.
+Measured on a cloud virtual machine: 4 virtual cores of an Intel Xeon, 15 GB RAM, Linux, AVX-512 VNNI
+kernels, GCC 13.3, Python 3.13, FAISS 1.16.1, 4 threads, nothing else running. Full reports are in
+[benchmarks/results/linux-d83ae99](benchmarks/results/linux-d83ae99).
 
-These runs had three browsers open, and the laptop was plugged in during the filtered run, so its index
-timings are unreliable. Details are in
-[benchmarks/results/laptop-2a8795e](benchmarks/results/laptop-2a8795e/README.md).
-
-### Text embeddings: recall only
-
-This checks the new recall predictions on data not used to develop them: 38,000 DBpedia articles
-embedded with OpenAI's text-embedding-ada-002 (1,536 dimensions), 462 held-out queries, a 10% sample
-and all 29 settings. The filtered run uses topic, year and length taken from the article text, and its
-filters match 0.05% to 87% of the rows. Nothing was timed.
-
-| Predicted minus measured recall | No filters | Filters |
-|---|---|---|
-| HNSW (15 settings) | -0.038 to +0.002 | -0.026 to +0.003 |
-| IVF (4 settings) | -0.121 to -0.005 | -0.145 to -0.011 |
-| Scans (10 settings) | -0.085 to +0.002 | -0.080 to 0.000 |
-
-Recall was never predicted more than 0.003 too high. IVF and binary scans with little oversampling are
-still predicted too low. The data is the first file of
-[dbpedia-entities-openai-1M](https://huggingface.co/datasets/KShivendu/dbpedia-entities-openai-1M)
-(MIT) and is not included here.
-
-### Synthetic vectors, and a miss
-
-An earlier version ran six checks on small synthetic clusters (20,000 x 128 and 30,000 x 64). Five
-picks were the cheapest option. **One failed its target**: FAISS IVF with nprobe=2 was predicted at
-0.988 recall and measured at 0.864, against a target of 0.95.
-
-The sample's IVF index had fewer lists than the full one, so probing 2 of them covered a larger share
-of the data. The first fix, using the full-size number of lists, did worse on test data: each centroid
-then had so few sample rows that they were too easy to find. Training on one half of the sample and
-searching the other half fixed that. Repeating the failed check now predicts 0.897 for that option
-and rejects it, and the new pick (nprobe=8) was the cheapest. That repeat uses the same data as the
-miss, so the GloVe runs above are the fairer test.
-
-### Conditions of the first runs
-
-Intel Core Ultra 5 225H, 14.9 GB RAM, Windows 11, balanced power plan on mains power, AVX-VNNI
-kernels, GCC 16.1, Python 3.11.9, FAISS 1.16.1, 4 threads for throughput and builds. The 300,000-row
-unfiltered run had the laptop to itself. A web browser was open during the 100,000-row run, the
-repeated synthetic check and possibly part of the filtered run, so those timings are less certain.
-
-Full reports are in [benchmarks/results](benchmarks/results). The scripts that made them are
-`benchmarks/glove_validation.py` and `benchmarks/synthetic_validation.py`. GloVe is published under the
-[Public Domain Dedication and License](https://opendatacommons.org/licenses/pddl/); I used the first
-300,300 rows of the copy prepared by [ann-benchmarks](https://github.com/erikbern/ann-benchmarks). The
-data is not included here.
+**It took several versions to get here, and the failures are published too.**
+[benchmarks/README.md](benchmarks/README.md) has every earlier run, on this machine and on a Windows
+laptop. [The article](docs/article.md) explains what a small sample gets wrong and how each miss was
+fixed. The final version has not been re-timed on Windows.
 
 ## Limits
 
 - Predictions come from a sample and can be wrong, most of all when an option sits close to a target.
-  IVF recall is usually predicted too low, so a good IVF option can be passed over. Run `validate`
-  before you depend on an answer.
-- "Too close to call" comes up often, above all on a busy laptop or with a small sample.
-- HNSW speed is the least reliable prediction. Speed and cost advice has been checked on one set of
-  text embeddings, with 38,000 rows.
+  If 0.95 recall is a hard floor, ask for a little more. Run `validate` before you depend on an answer.
+- IVF recall is usually predicted too low, so a good IVF option can be passed over.
+- With selective filters, HNSW speed can be predicted several times too slow.
+- "Too close to call" comes up more on a busy laptop or with a small sample.
+- The largest run so far has 500,000 rows. The memory probe stops at 256 MB, so for larger data HNSW
+  may be slower than predicted.
 - Timings include the Python call, about the same for every option, and need a quiet machine.
   Each query's latency is the median of three passes, which hides rare spikes.
 - FAISS takes one filter per call, so its throughput suffers when every query has its own filter.
 - Vectors are held in memory. Disk-based indexes, product quantisation and GPUs are not covered.
 - hnswlib memory includes an estimated 40 bytes per row for its label map.
-- The AVX-512 kernels pass the same tests as the others on CI machines that have AVX-512, but their
-  speed has not been measured: the development machine lacks it. On ARM, the portable kernels are used.
+- On ARM, the portable kernels are used.
+
+## Next
+
+Product quantisation and on-disk indexes, for data that does not fit in memory. ARM kernels. Prediction
+margins learned from past `validate` runs instead of fixed by hand.
+
+## Tests
+
+```
+pip install ".[faiss,test]"
+pytest
+```
+
+The tests compare every SIMD kernel with portable C++, check recall and filters against brute force, and
+cover the predictions and decisions without timing anything. CI runs them on Linux and Windows.
 
 ## Related work
 
