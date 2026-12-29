@@ -84,7 +84,7 @@ def _info() -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Exit codes: 0 done, 1 nothing meets the targets or the pick failed validation, 2 bad input."""
+    """Exit codes: 0 done, 1 nothing fits or the pick failed validation, 2 bad input."""
     a = _parser().parse_args(argv)
     if a.command == "info":
         print(_info())

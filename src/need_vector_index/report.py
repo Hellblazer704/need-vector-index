@@ -9,7 +9,7 @@ from .validate import Validation
 
 _HEADLINE = {
     "not_needed": "No, you do not need a vector index.",
-    "not_needed_but_cheaper": "No, you do not need a vector index, but one would be cheaper to run.",
+    "not_needed_but_cheaper": "No, you do not need a vector index, but one would be cheaper.",
     "needed": "Yes, you need a vector index for these targets.",
     "impossible": "Nothing tested meets all of these targets.",
 }

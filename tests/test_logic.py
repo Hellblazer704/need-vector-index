@@ -80,8 +80,10 @@ def test_power_law_extends_and_clamps():
 def test_recall_falls_or_holds_but_never_rises():
     rows = [1000, 2000, 4000]
     assert extend_recall(rows, [0.99, 0.98, 0.96], 40000, 10000) < 0.9
-    assert extend_recall(rows, [0.90, 0.92, 0.94], 40000, 10000) == pytest.approx(0.94)
-    assert extend_recall(rows, [1, 1, 1], 40000, 10000) == 1
+    assert extend_recall(rows, [0.90, 0.92, 0.94], 40000, 10000) == pytest.approx(0.94, abs=1e-3)
+    # No misses seen, or a single one, must not be blown up into a large predicted loss.
+    assert extend_recall(rows, [1, 1, 1], 40000, 2000) > 0.999
+    assert extend_recall(rows, [1, 1, 0.9995], 40000, 2000) > 0.99
     assert extend_recall(rows, [1, 1, 0.99], 4000, 10000) == 0.99
 
 

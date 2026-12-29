@@ -110,6 +110,12 @@ class Problem:
         out.masks = None if self.masks is None else self.masks[:, rows]
         return out
 
+    def with_k(self, k: int) -> Problem:
+        out = object.__new__(Problem)
+        out.__dict__.update(self.__dict__)
+        out.k = k
+        return out
+
 
 def _matrix(a, what: str) -> np.ndarray:
     a = np.asarray(a)

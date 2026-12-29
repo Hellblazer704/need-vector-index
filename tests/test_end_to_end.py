@@ -78,6 +78,17 @@ def test_validation_runs_every_option_at_full_size(problem):
     assert v.regret is None or v.regret >= 0
 
 
+def test_selective_filter_does_not_hide_a_weak_scan():
+    """2% of a 1,000-row sample is about 20 rows, which oversample=4 at k=10 would cover fully."""
+    base, queries = clustered(10000, 32, 1), clustered(200, 32, 2)
+    masks = np.random.default_rng(3).random((1, 10000)) < 0.02
+    p = Problem(base, queries, 10, "cosine", masks, np.zeros(200, int))
+    v = validate(p, Targets(recall=0.95), options=[FEW[1]], settings=FAST)
+    predicted, measured = v.recommendation.estimates[0], v.measured[0]
+    assert measured.recall < 0.9
+    assert predicted.recall < 0.95
+
+
 def test_bad_sizes(problem):
     for kw in (dict(total_rows=10), dict(sample_rows=9999), dict(sample_rows=50)):
         with pytest.raises(InputError):

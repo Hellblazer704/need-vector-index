@@ -10,7 +10,15 @@ from dataclasses import asdict, dataclass, field
 import numpy as np
 
 from . import _native as nv
-from .measure import Point, Settings, ground_truth, measure_option, probe_scan
+from .measure import (
+    Point,
+    Settings,
+    build,
+    ground_truth,
+    measure_option,
+    probe_scan,
+    recall_per_query,
+)
 from .options import Option, default_options, memory_at
 from .problem import CostModel, InputError, Problem, Targets
 
@@ -80,15 +88,42 @@ def power_law(rows, values, total: int, low: float, high: float) -> float:
 
 
 def extend_recall(rows, recalls, total: int, trials: int) -> float:
-    """Extend recall linearly in logit(recall) against log(rows). It may fall but never rise."""
-    if total == rows[-1] or recalls[-1] == 1 and min(recalls) == 1:
+    """Extend recall to `total` rows. It may fall but never rise.
+
+    Models the odds of missing a neighbour as rows^slope with the slope in [0, 1]: the rows that can
+    wrongly push ahead of a true neighbour grow at most in proportion to the data. Half a miss is
+    added to each sample, so a recall of exactly 1 is treated as "too few misses to see".
+    """
+    if total == rows[-1]:
         return float(recalls[-1])
-    floor = 0.5 / trials
-    p = np.clip(recalls, floor, 1 - floor)
-    x, y = np.log(rows), np.log(p / (1 - p))
-    slope = min(np.polyfit(x, y, 1)[0], 0.0) if len(set(rows)) > 1 else 0.0
+    miss = ((1 - np.asarray(recalls)) * trials + 0.5) / (trials + 1)
+    x, y = np.log(rows), np.log(miss / (1 - miss))
+    slope = np.clip(np.polyfit(x, y, 1)[0], 0.0, 1.0) if len(set(rows)) > 1 else 0.0
     z = y[-1] + slope * (math.log(total) - x[-1])
-    return float(min(recalls[-1], 1 / (1 + math.exp(-z))))
+    return float(min(recalls[-1], 1 / (1 + math.exp(z))))
+
+
+def scaled_recall(option, sample: Problem, total: int, settings: Settings) -> list[float] | None:
+    """Recall of a scan with rerank, with the candidate budget shrunk to match the sample.
+
+    In a sample holding a fraction f of the rows, a row's rank by approximate distance is about f
+    times its rank in the full data. So "top k found among R candidates" at full size corresponds to
+    "top k*f found among R*f" here. Using the full budget on a sample looks far too good: with a
+    selective filter it can cover every matching row. When k*f is below 1, the sample's single
+    nearest neighbour stands in, which is a harder case and so errs on the low side.
+    """
+    if option.family != "scan" or option["rerank"] == "none":
+        return None
+    f = sample.rows / total
+    small = sample.with_k(max(1, round(sample.k * f)))
+    truth = ground_truth(small, settings.threads)
+    built, _, _ = build(option, small, settings)
+    out = []
+    for effort in option.efforts:
+        factor = max(1, round(effort * sample.k * f / small.k))
+        ids = built.search(small.queries, small.k, factor, small.filter_of, settings.threads)
+        out.append(float(recall_per_query(small, truth, ids).mean()))
+    return out
 
 
 def judge(e: Estimate, targets: Targets, margins: Margins) -> list[str]:
@@ -154,11 +189,14 @@ def _predict(option, samples: list[list[Point]], total, sample, settings) -> lis
         row_bytes = max(1, memory_at(option, total, sample.dim, sample.kernel_metric) // total)
         timed_rows, timed, build_s, cpu_s = probe_scan(option, sample, total, row_bytes, settings)
         grow = total / timed_rows
+    scaled = scaled_recall(option, sample, total, settings) if total > rows[-1] else None
     out = []
     for i, effort in enumerate(option.efforts):
         series = [points[i] for points in samples]
         last = series[-1]
         recall = extend_recall(rows, [p.recall for p in series], total, trials)
+        if scaled:
+            recall = min(recall, scaled[i])
         if total == rows[-1]:
             out.append(last)
         elif scan:
@@ -194,7 +232,7 @@ def sample_sizes(size: int, total: int) -> list[int]:
 def describe_machine(settings: Settings) -> dict:
     return {
         "cpu": platform.processor() or platform.machine(),
-        "system": f"{platform.system()} {platform.release()}",
+        "system": f"{platform.system()} {platform.version()}",
         "python": platform.python_version(),
         "numpy": np.__version__,
         "instruction_set": nv.best_isa(),
