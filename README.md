@@ -59,6 +59,9 @@ print(result.need_index, result.pick.name)
 print(recommendation_text(result))
 ```
 
+For a quick tour on made-up data, run `python examples/demo.py`.
+[docs/design-walkthrough.md](docs/design-walkthrough.md) explains each part of the code.
+
 ## How it decides
 
 1. **Sample.** Up to 20,000 rows are measured directly. Above that it uses a tenth of the data
@@ -76,7 +79,8 @@ print(recommendation_text(result))
    - Recall is assumed to fall as the data grows. For scans with rerank, k and the candidate budget
      are also shrunk to match the sample, and the lower of the two predictions is used.
 5. **Pick the cheapest** option that clears the targets with a margin (one standard error on recall,
-   10% on speed). Within 5% on cost, the simpler option wins.
+   10% on speed, or more if this machine's timings wander more). Within 5% on cost, the simpler
+   option wins. If a scan misses by less than the known error, the answer is "too close to call".
 
 **Cost** is CPU cores kept busy (query load plus rebuilds) plus memory. One core counts as 8 GB of
 memory. That ratio is an assumption, not a price: set `--gb-per-core` from your provider's prices,
@@ -106,9 +110,9 @@ Each check recommends from a 10% sample, then measures all 29 settings at full s
 | 300,000, filters matching 1% | relaxed | no / no | int8 scan | cheapest |
 | 300,000, filters matching 1% | tight | no / no | int8 scan | cheapest |
 | 300,000, filters matching 1% | throughput | no / no | int8 scan | cheapest |
-| 100,000 | relaxed | no / no | int8 scan | cheapest |
-| 100,000 | tight | **yes / no (wrong)** | HNSW M=32, ef=128 | meets targets, costs 77% more |
-| 100,000 | throughput | no / no | HNSW M=32, ef=128 | meets targets, costs 93% more |
+| 100,000 (browser open) | relaxed | no / no | int8 scan | cheapest |
+| 100,000 (browser open) | tight | **yes / no (wrong)** | HNSW M=32, ef=128 | meets targets, costs 77% more |
+| 100,000 (browser open) | throughput | no / no | HNSW M=32, ef=128 | meets targets, costs 93% more |
 
 All nine picks met their targets, five were the cheapest option, and "is an index needed?" was right
 eight times out of nine. The three cases in each group share one set of measurements, so this is
@@ -122,6 +126,30 @@ three independent runs, not nine.
   against 2.2 ms without them.
 - **Predictions are rough.** Single p95 predictions ranged from 0.31 to 3.7 times the measured value.
   Recall was predicted at most 0.034 too high, but up to 0.32 too low (IVF with filters).
+
+**Changed since these runs.** The costly picks came from predicting HNSW recall too low (0.80 against
+0.91 measured), because recall falls fast on small samples and then levels off. Much of the timing
+error came from the laptop itself: the same scan averaged 0.46 to 0.80 ms depending on which cores
+Windows used. The tool now predicts HNSW recall differently, measures that timing spread, and can
+answer "too close to call". The full-size timing runs have **not** been repeated with these changes.
+
+### Text embeddings: recall only
+
+This checks the new recall predictions on data not used to develop them: 38,000 DBpedia articles
+embedded with OpenAI's text-embedding-ada-002 (1,536 dimensions), 462 held-out queries, a 10% sample
+and all 29 settings. The filtered run uses topic, year and length taken from the article text, and its
+filters match 0.05% to 87% of the rows. Nothing was timed.
+
+| Predicted minus measured recall | No filters | Filters |
+|---|---|---|
+| HNSW (15 settings) | -0.038 to +0.002 | -0.026 to +0.003 |
+| IVF (4 settings) | -0.121 to -0.005 | -0.145 to -0.011 |
+| Scans (10 settings) | -0.085 to +0.002 | -0.080 to 0.000 |
+
+Recall was never predicted more than 0.003 too high. IVF and binary scans with little oversampling are
+still predicted too low. The data is the first file of
+[dbpedia-entities-openai-1M](https://huggingface.co/datasets/KShivendu/dbpedia-entities-openai-1M)
+(MIT) and is not included here.
 
 ### Synthetic vectors, and a miss
 
@@ -154,8 +182,7 @@ data is not included here.
 - Predictions come from a sample and can be wrong, most of all when an option sits close to a target.
   IVF recall is usually predicted too low, so a good IVF option can be passed over. Run `validate`
   before you depend on an answer.
-- GloVe holds word vectors. Modern text embeddings, with 384 to 3,072 dimensions, are not checked yet,
-  and neither are filters from real metadata.
+- Speed and cost advice has not been checked on modern text embeddings, only recall predictions.
 - Timings include the Python call, about the same for every option, and need a quiet machine.
   Each query's latency is the median of three passes, which hides rare spikes.
 - FAISS takes one filter per call, so its throughput suffers when every query has its own filter.

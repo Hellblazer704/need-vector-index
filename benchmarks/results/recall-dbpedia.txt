@@ -1,0 +1,29 @@
+exact float32 scan                         1.000 1.000 1.000 | 1.000  -0.000
+int8 scan                                  0.952 0.955 0.958 | 0.953  +0.002
+int8 scan + float32 rerank, oversample=2   0.989 0.989 0.989 | 1.000  -0.011
+int8 scan + float32 rerank, oversample=4   1.000 1.000 1.000 | 1.000  -0.000
+binary scan + int8 rerank, oversample=4    0.854 0.857 0.860 | 0.940  -0.083
+binary scan + int8 rerank, oversample=16   0.924 0.926 0.929 | 0.953  -0.027
+binary scan + int8 rerank, oversample=64   0.928 0.931 0.933 | 0.953  -0.022
+binary scan + float32 rerank, oversample=4 0.887 0.890 0.892 | 0.975  -0.085
+binary scan + float32 rerank, oversample=16 0.991 0.991 0.992 | 0.999  -0.008
+binary scan + float32 rerank, oversample=64 1.000 1.000 1.000 | 1.000  -0.000
+hnswlib HNSW M=16, ef=32                   0.895 0.935 0.973 | 0.955  -0.020
+hnswlib HNSW M=16, ef=64                   0.939 0.970 0.990 | 0.986  -0.016
+hnswlib HNSW M=16, ef=128                  0.995 0.998 0.999 | 0.997  +0.001
+hnswlib HNSW M=16, ef=256                  1.000 1.000 1.000 | 0.999  +0.001
+hnswlib HNSW M=16, ef=512                  1.000 1.000 1.000 | 0.999  +0.001
+hnswlib HNSW M=32, ef=32                   0.876 0.934 0.978 | 0.971  -0.036
+hnswlib HNSW M=32, ef=64                   0.974 0.987 0.996 | 0.993  -0.005
+hnswlib HNSW M=32, ef=128                  1.000 1.000 1.000 | 0.998  +0.002
+hnswlib HNSW M=32, ef=256                  1.000 1.000 1.000 | 0.999  +0.001
+hnswlib HNSW M=32, ef=512                  1.000 1.000 1.000 | 1.000  +0.000
+FAISS HNSW M=16, ef=32                     0.862 0.926 0.976 | 0.965  -0.038
+FAISS HNSW M=16, ef=64                     0.960 0.980 0.994 | 0.991  -0.011
+FAISS HNSW M=16, ef=128                    0.991 0.996 0.999 | 0.997  -0.002
+FAISS HNSW M=16, ef=256                    1.000 1.000 1.000 | 0.999  +0.001
+FAISS HNSW M=16, ef=512                    1.000 1.000 1.000 | 0.999  +0.001
+FAISS IVF-Flat, nprobe=2                   0.317 0.475 0.486 | 0.597  -0.121
+FAISS IVF-Flat, nprobe=8                   0.655 0.782 0.789 | 0.805  -0.022
+FAISS IVF-Flat, nprobe=32                  0.864 0.932 0.934 | 0.936  -0.005
+FAISS IVF-Flat, nprobe=128                 0.972 0.988 0.988 | 0.994  -0.006
