@@ -11,12 +11,46 @@ because each miss led to a change.
 | [linux-2a8795e](results/linux-2a8795e) | 2a8795e | cloud VM | 12 of 12 | 11 of 12 | 4 | HNSW twice as slow as promised at 300,000 rows |
 | [linux-3086bf0](results/linux-3086bf0) | 3086bf0 | cloud VM | 15 of 15 | 12 of 14 | 8 | margins too thin for a predicted HNSW |
 | [linux-d83ae99](results/linux-d83ae99) | d83ae99 | cloud VM | 15 of 15 | 13 of 15 | 6 | the current version |
+| [review-fb6bd36](results/review-fb6bd36) | fb6bd36 | cloud VM | 13 of 15, 1 undecided | 12 of 12 | 7 | "you need an index" where nothing fitted |
 
-Truth was "no" in most cases. Always answering "no" would have scored 7 of 9, 7 of 12, 10 of 12, 13 of 15
-and 13 of 15.
+Truth was "no" in most cases. Always answering "no" would have scored 7 of 9, 7 of 12, 10 of 12, 13 of 15,
+13 of 15 and 12 of 15.
 
-The scripts `*_validation.py` state where to get each data set. The rest of this page is the
-write-up of the first two rows, as it stood then.
+The scripts `*_validation.py` state where to get each data set. After the next section, the
+rest of this page is the write-up of the first two rows, as it stood then.
+
+## A separate check on two more data sets
+
+This was run by the project's own review, not by an outside party, on commit fb6bd36. The predictions
+have not changed since. It used 10% samples, 300 queries from each test set, and these data sets:
+
+- [Fashion-MNIST](https://huggingface.co/datasets/open-vdb/fashion-mnist-784-euclidean), 60,000 x 784,
+  l2, without filters and with five synthetic filters matching 50%, 30%, 10%, 2% and 0.2% of the rows
+- [NYTimes](https://huggingface.co/datasets/open-vdb/nytimes-256-angular), 289,761 x 256, cosine, after
+  removing all-zero rows
+
+The cases were the usual three, plus recall 0.98 with a p95 of 3 ms, and recall 0.90 with a p95 of 10 ms
+in half the memory of the raw vectors. That is three independent runs, not 15.
+
+- **"Index needed?"** was right 13 times. Always answering "no" would score 12.
+- **Wrong:** NYTimes at recall 0.98 and 3 ms. It said an index is needed, but nothing fitted at full size.
+  The closest was hnswlib M=32 with ef=512, at 0.980 and 3.17 ms. The report used to say "Yes, you need a
+  vector index" here. It now says that no plain scan will do and an index may not either.
+- **Undecided:** Fashion-MNIST throughput. The truth was no, though an index is cheaper. The tentative
+  pick met the targets and cost 14% more than the best.
+- **NYTimes tight and throughput:** it rightly said an index is needed, but could not name one.
+- **All 12 picks met their targets, and seven were the cheapest.** The other five were all unfiltered
+  Fashion-MNIST. The relaxed pick cost 3.0 times the best, because int8 recall was predicted at 0.931 and
+  measured at 0.959. The memory pick cost 2.6 times the best.
+- **p95 predictions without filters** were 0.61 to 1.43 times the measured value for HNSW and 0.72 to 1.83
+  times for scans. HNSW on Fashion-MNIST at ef=256 and 512 was at 0.61 to 0.78. With filters, HNSW was at
+  0.45 to 1.57.
+- **Not finished:** NYTimes with filters was stopped after about 17 minutes. `validate` is slow when
+  filters match very few rows.
+
+Machine: a cloud VM with 4 virtual cores of an Intel Xeon, 15 GB RAM, Linux, AVX-512 VNNI kernels, Python
+3.13, FAISS 1.16.1, 4 threads. [summary.txt](results/review-fb6bd36/summary.txt) has every prediction next
+to its measurement, and [openvdb_validation.py](openvdb_validation.py) repeats the runs.
 
 ## Real vectors
 

@@ -94,7 +94,10 @@ independent runs.
 - Six picks were the cheapest option, and the other seven cost 4% to 32% more than the best.
 - Without filters, HNSW's p95 was predicted at 0.71 to 1.23 times the measured value. Before the change
   it was 0.38 to 1.46 on the same machine, with other data.
-- With filters, HNSW predictions are still poor. They now err mostly on the slow side.
+- A later check on two more data sets was less kind: 13 right, one undecided and one wrong out of 15, and
+  HNSW predictions of 0.61 to 1.43 times the measured value. All 12 picks met their targets.
+- With filters, HNSW predictions are still poor. They err mostly on the slow side here, but the
+  later check had some at under half the measured time.
 
 The result I did not expect is how far scans go. On 38,000 text embeddings of 1,536 dimensions, a scan over
 one bit per dimension, reranked with int8, answered in under 0.6 ms at the 95th percentile with a recall

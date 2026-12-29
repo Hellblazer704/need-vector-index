@@ -1,6 +1,7 @@
 """Whole runs on small data. Assertions avoid anything that depends on how busy the machine is."""
 
 import json
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -18,6 +19,7 @@ from need_vector_index import (
     validate_many,
 )
 from need_vector_index.cli import main
+from need_vector_index.report import recommendation_text
 
 FAST = Settings(threads=2, repeats=1, min_qps_seconds=0.01, probe_mb=16, noise_rounds=2)
 # Two scans, one graph: enough to walk every path.
@@ -77,6 +79,13 @@ def test_validation_runs_every_option_at_full_size(problem):
     assert len(v.measured) == sum(len(o.efforts) for o in FEW)
     assert v.true_best is min((e for e in v.measured if e.ok), key=lambda e: e.cost)
     assert v.regret is None or v.regret >= 0
+
+
+def test_needed_without_a_pick_does_not_promise_that_an_index_fits(problem):
+    r = recommend(problem, Targets(recall=0.5), options=FEW, settings=FAST)
+    text = recommendation_text(replace(r, verdict="needed", pick=None))
+    assert text.startswith("# No plain scan will do, and an index may not either.")
+    assert "Yes, you need" not in text
 
 
 def test_validating_many_targets_measures_once(problem):

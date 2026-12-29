@@ -91,7 +91,10 @@ class Recommendation:
 
     @property
     def need_index(self) -> bool | None:
-        """None when nothing tested meets the targets, or when it is too close to call."""
+        """None when nothing tested meets the targets, or when it is too close to call.
+
+        True without a pick means that no plain scan will do, and that an index may not either.
+        """
         if self.verdict in ("impossible", "too_close"):
             return None
         return self.verdict == "needed"

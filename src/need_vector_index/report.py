@@ -83,11 +83,17 @@ def _conditions(c: dict) -> list[str]:
 
 
 def recommendation_text(r: Recommendation) -> str:
-    out = [f"# {_HEADLINE[r.verdict]}", ""]
+    unsure_index = r.verdict == "needed" and not r.pick
+    headline = "No plain scan will do, and an index may not either."
+    out = [f"# {headline if unsure_index else _HEADLINE[r.verdict]}", ""]
     if r.pick:
         out += [f"**Use: {r.pick.name}**", "", _line(r.pick), ""]
-    if r.verdict == "needed" and not r.pick:
-        out += ["No plain scan comes close. Which index to use is less clear.", ""]
+    if unsure_index:
+        out += [
+            "Every plain scan clearly misses these targets. Some indexes come close, but none is "
+            "predicted to meet them with enough margin.",
+            "",
+        ]
     near = r.near_misses
     if r.verdict == "too_close" and r.pick:  # it turns on the scans, whatever they cost
         near = sorted((e for e in r.estimates if e.borderline and not e.is_index), key=_cost)

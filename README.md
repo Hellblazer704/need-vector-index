@@ -136,12 +136,21 @@ Real data that was not used to develop the current version, with the targets fix
   recall by 0.002 and 0.005. A target close to what an option can just reach is where to be careful.
 - **HNSW speed without filters** was predicted at 0.71 to 1.23 times the measured p95 (45 settings).
   Scans were at 0.48 to 1.30 times.
-- **HNSW speed with filters is still rough**: 0.60 to 6 times, mostly too slow.
+  A later check on two other data sets gave a wider range: 0.61 to 1.43 for HNSW (30 settings) and 0.72
+  to 1.83 for scans. HNSW was predicted too fast on 784-dimensional images at high `ef`.
+- **HNSW speed with filters is still rough**: 0.60 to 6 times, mostly too slow. The later check had
+  0.45 to 1.57, so it can also be predicted much too fast.
 - The three cases of a group share one set of measurements: these are five independent runs, not 15.
 
 Measured on a cloud virtual machine: 4 virtual cores of an Intel Xeon, 15 GB RAM, Linux, AVX-512 VNNI
 kernels, GCC 13.3, Python 3.13, FAISS 1.16.1, 4 threads, nothing else running. Full reports are in
 [benchmarks/results/linux-d83ae99](benchmarks/results/linux-d83ae99).
+
+**A separate check by this project's own review**, on Fashion-MNIST and NYTimes vectors, gave 13 right,
+one undecided and one wrong out of 15 (always "no" scores 12). All 12 picks met their targets and seven
+were the cheapest. The wrong answer was "you need an index" where nothing tested met the targets, so
+the report now says when an index may not be enough either.
+[Details](benchmarks/README.md#a-separate-check-on-two-more-data-sets).
 
 **It took several versions to get here, and the failures are published too.**
 [benchmarks/README.md](benchmarks/README.md) has every earlier run, on this machine and on a Windows
@@ -153,7 +162,10 @@ fixed. The final version has not been re-timed on Windows.
 - Predictions come from a sample and can be wrong, most of all when an option sits close to a target.
   If 0.95 recall is a hard floor, ask for a little more. Run `validate` before you depend on an answer.
 - IVF recall is usually predicted too low, so a good IVF option can be passed over.
-- With selective filters, HNSW speed can be predicted several times too slow.
+- With selective filters, HNSW speed can be predicted several times too slow, or up to about twice too
+  fast.
+- `validate` can be slow with selective filters, because it runs every option at full size. With
+  290,000 rows and filters matching down to 0.2%, it had not finished after 17 minutes on 4 cores.
 - "Too close to call" comes up more on a busy laptop or with a small sample.
 - The largest run so far has 500,000 rows. The memory probe stops at 256 MB, so for larger data HNSW
   may be slower than predicted.
