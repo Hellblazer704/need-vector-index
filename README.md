@@ -9,8 +9,8 @@ vectors, queries and filters, on your machine, and names the cheapest one that m
 It compares exact float32, int8 and binary scans (no index) with HNSW (hnswlib, FAISS) and IVF
 (FAISS), and it can check its own advice against a full-size run.
 
-> Early version (0.1.0), checked on one real dataset (GloVe word vectors, up to 300,000 rows) and
-> small synthetic ones. See [the results](#does-the-advice-hold-up) and [Limits](#limits).
+> Early version (0.1.0), checked on two real datasets (GloVe word vectors, up to 300,000 rows, and
+> 38,000 text embeddings) and small synthetic ones. See [the results](#does-the-advice-hold-up) and [Limits](#limits).
 
 ## Install
 
@@ -131,7 +131,43 @@ three independent runs, not nine.
 0.91 measured), because recall falls fast on small samples and then levels off. Much of the timing
 error came from the laptop itself: the same scan averaged 0.46 to 0.80 ms depending on which cores
 Windows used. The tool now predicts HNSW recall differently, measures that timing spread, and can
-answer "too close to call". The full-size timing runs have **not** been repeated with these changes.
+answer "too close to call". The next section repeats the timing runs with these changes.
+
+### Repeat with the changes (commit 2a8795e)
+
+Same targets and laptop, 10% samples. The text embeddings and the second GloVe set were not used to
+develop the changes. "Truth" is what the full-size run showed.
+
+| Data | Case | Index needed? Said / truth | Pick from the sample | Pick at full size |
+|---|---|---|---|---|
+| DBpedia text, 38,000 x 1,536 | relaxed | no / no | int8 scan | meets targets, costs 24% more than the best |
+| | tight | too close / yes | none | HNSW would have met the targets |
+| | throughput | too close / yes | none | HNSW would have met the targets |
+| DBpedia text, real filters | relaxed | no / no | binary scan + float32 rerank | meets targets, costs 3.4 times the best |
+| | tight | too close / yes | none | HNSW would have met the targets |
+| | throughput | too close / no | none | a binary scan would have met the targets |
+| GloVe, 100,000 unused rows | relaxed | no / no | int8 scan | cheapest |
+| | tight | no / no | HNSW M=16, ef=256 | meets targets, costs 62% more |
+| | throughput | too close / no | HNSW M=16, ef=256 | meets targets, costs 86% more |
+| GloVe, 300,000 rows (used in development) | relaxed | no / no | int8 scan | cheapest |
+| | tight | too close / yes | none | HNSW would have met the targets |
+| | throughput | too close / yes | none | HNSW would have met the targets |
+
+**The changes made the tool more careful, not better at finding the cheapest option.**
+
+- It was never wrong about needing an index, but it only answered 5 times out of 12. The other 7 were
+  "too close to call". It made six picks: all met their targets, and two were the cheapest.
+- In 5 of those 7, no scan came near the targets. Only the indexes were in doubt, so "you need an index,
+  but which one is unclear" would have been the useful answer.
+- The timing spread measured during these runs was 14% to 76%. A wide spread makes more options too
+  close to call.
+- Scan speed was predicted well: p95 was 0.68 to 1.26 times the measured value. HNSW was not: 0.35 to
+  2.2 times, leaving out the filtered run.
+- HNSW recall on GloVe is now predicted up to 0.061 too high, where the old rule was mostly too low.
+
+These runs had three browsers open, and the laptop was plugged in during the filtered run, so its index
+timings are unreliable. Details are in
+[benchmarks/results/laptop-2a8795e](benchmarks/results/laptop-2a8795e/README.md).
 
 ### Text embeddings: recall only
 
@@ -164,7 +200,7 @@ searching the other half fixed that. Repeating the failed check now predicts 0.8
 and rejects it, and the new pick (nprobe=8) was the cheapest. That repeat uses the same data as the
 miss, so the GloVe runs above are the fairer test.
 
-### Conditions
+### Conditions of the first runs
 
 Intel Core Ultra 5 225H, 14.9 GB RAM, Windows 11, balanced power plan on mains power, AVX-VNNI
 kernels, GCC 16.1, Python 3.11.9, FAISS 1.16.1, 4 threads for throughput and builds. The 300,000-row
@@ -182,7 +218,9 @@ data is not included here.
 - Predictions come from a sample and can be wrong, most of all when an option sits close to a target.
   IVF recall is usually predicted too low, so a good IVF option can be passed over. Run `validate`
   before you depend on an answer.
-- Speed and cost advice has not been checked on modern text embeddings, only recall predictions.
+- "Too close to call" comes up often, above all on a busy laptop or with a small sample.
+- HNSW speed is the least reliable prediction. Speed and cost advice has been checked on one set of
+  text embeddings, with 38,000 rows.
 - Timings include the Python call, about the same for every option, and need a quiet machine.
   Each query's latency is the median of three passes, which hides rare spikes.
 - FAISS takes one filter per call, so its throughput suffers when every query has its own filter.
